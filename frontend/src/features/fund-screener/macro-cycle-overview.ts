@@ -221,14 +221,18 @@ export function cycleFacts(
   cutoff?: string | null,
   allowProvider = false,
 ) {
+  const series = data.series ?? [];
+  const hasMergedChinaBond = series.some((row) => row.code === "CN_T10");
   const observations = [
     ...data.items,
-    ...(data.series ?? []),
-    ...(data.alphaPublic?.observations ?? []),
-    ...(data.series ?? []).flatMap((series) =>
-      (series.history ?? []).map((row) => ({
+    ...series,
+    ...(data.alphaPublic?.observations ?? []).filter(
+      (row) => row.code !== "CN_T10" || !hasMergedChinaBond,
+    ),
+    ...series.flatMap((item) =>
+      (item.history ?? []).map((row) => ({
         ...row,
-        code: series.code,
+        code: item.code,
         asOf: row.date,
       })),
     ),

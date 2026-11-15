@@ -256,7 +256,7 @@ it("waits for the selected opportunity report, including direction/index depende
     "不会重新运行 AI",
   );
   expect(
-    screen.queryByRole("heading", { name: "当前宏观事实" }),
+    screen.queryByRole("heading", { name: "今日宏观研判与核心事实" }),
   ).not.toBeInTheDocument();
   expect(screen.queryByText("49.1")).not.toBeInTheDocument();
   expect(
@@ -303,7 +303,7 @@ it("waits for the selected opportunity report, including direction/index depende
   );
   const macro = await screen.findByRole("region", { name: "今日宏观总纲" });
   expect(
-    within(macro).getByRole("heading", { name: "当前宏观事实" }),
+    within(macro).getByRole("heading", { name: "今日宏观研判与核心事实" }),
   ).toBeVisible();
   expect(currentPmi()).toBeVisible();
   await openFullResearch();
@@ -398,7 +398,7 @@ it("preserves the current macro section before fund observations when a later re
     .mockReturnValueOnce(next.promise);
   const { client } = mountPage();
   const macro = await screen.findByRole("region", { name: "今日宏观总纲" });
-  const heading = within(macro).getByRole("heading", { name: "当前宏观事实" });
+  const heading = within(macro).getByRole("heading", { name: "今日宏观研判与核心事实" });
   const pmi = currentPmi();
   await openFullResearch();
 
@@ -433,7 +433,7 @@ it("preserves the current macro section before fund observations when a later re
     name: "服务器代表池基金观察",
   });
   expect(screen.getByRole("region", { name: "今日宏观总纲" })).toBe(macro);
-  expect(within(macro).getByRole("heading", { name: "当前宏观事实" })).toBe(
+  expect(within(macro).getByRole("heading", { name: "今日宏观研判与核心事实" })).toBe(
     heading,
   );
   expect(currentPmi()).toBe(pmi);
@@ -460,7 +460,7 @@ it("keeps an already loaded valid report and its macro facts throughout backgrou
   const source = screen.getByLabelText("展示报告来源");
   expect(screen.getByText(`报告ID：${previousId} · 只读`)).toBeInTheDocument();
   expect(
-    within(macro).getByRole("heading", { name: "当前宏观事实" }),
+    within(macro).getByRole("heading", { name: "今日宏观研判与核心事实" }),
   ).toBeVisible();
 
   let refreshing!: Promise<void>;
@@ -520,7 +520,7 @@ it("separates a timed-out current execution from the previous valid report and k
     within(macro).getByRole("heading", { name: "历史宏观研判" }),
   ).toBeVisible();
   expect(
-    within(macro).getByRole("heading", { name: "当前宏观事实" }),
+    within(macro).getByRole("heading", { name: "今日宏观研判与核心事实" }),
   ).toBeVisible();
   expect(within(macro).getByText("上一份有效报告的稳定宏观研判")).toBeVisible();
   expect(currentPmi()).toBeVisible();

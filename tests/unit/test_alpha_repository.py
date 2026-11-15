@@ -66,6 +66,19 @@ def merged(rows, existing=None):
     return engine().merge_alpha_series(existing or [], bundle(rows), NOW)
 
 
+def test_validated_old_china_bond_observation_resolves_empty_primary_series():
+    prior = {"code": "CN_T10", "state": "PERMISSION_REQUIRED", "value": None}
+    data = bundle([observation(day="2026-10-09")])
+    observed = next(
+        row for row in engine().merge_alpha_series([prior], data, NOW)
+        if row["code"] == "CN_T10"
+    )
+    assert observed["value"] == 1.82
+    assert observed["state"] == "STALE"
+    assert observed["asOf"] == "2026-10-09"
+    assert observed["previousEvidence"]["state"] == "PERMISSION_REQUIRED"
+
+
 @pytest.mark.asyncio
 async def test_empty_cache_returns_complete_arrays_without_network_or_write():
     conn = AsyncMock()

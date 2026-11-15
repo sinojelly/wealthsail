@@ -618,30 +618,39 @@ export default function MacroContextStrip({
             )}
             {tab === "macro" && (
               <>
-                <label className="op-macro-window">
-                  宏观观察窗口{" "}
-                  <select
-                    aria-label="宏观观察窗口"
-                    value={months}
-                    disabled={!!historicalPreview}
-                    title={
-                      historicalPreview
-                        ? "历史模拟仅使用冻结观察窗口"
-                        : undefined
-                    }
-                    onChange={(event) =>
-                      onMonthsChange?.(Number(event.target.value))
-                    }
-                  >
-                    {[12, 36, 60].map((value) => (
-                      <option key={value} value={value}>
-                        {value} 个月
-                      </option>
-                    ))}
-                  </select>
-                </label>
                 {ready && (
-                  <>
+                  <MacroCycleOverview
+                    factView
+                    data={ready}
+                    historical={!!historicalPreview}
+                    indicatorWall
+                  />
+                )}
+                <section aria-label="宏观指标明细与证据核验">
+                  <h3>宏观指标明细与证据核验</h3>
+                  <label className="op-macro-window">
+                    宏观观察窗口{" "}
+                    <select
+                      aria-label="宏观观察窗口"
+                      value={months}
+                      disabled={!!historicalPreview}
+                      title={
+                        historicalPreview
+                          ? "历史模拟仅使用冻结观察窗口"
+                          : undefined
+                      }
+                      onChange={(event) =>
+                        onMonthsChange?.(Number(event.target.value))
+                      }
+                    >
+                      {[12, 36, 60].map((value) => (
+                        <option key={value} value={value}>
+                          {value} 个月
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  {ready && (
                     <MacroEvidencePanel
                       data={ready}
                       marketId={selectedDirection?.marketId}
@@ -650,13 +659,11 @@ export default function MacroContextStrip({
                       months={months}
                       historical={!!historicalPreview}
                     />
-                    <MacroCycleOverview
-                      factView
-                      data={ready}
-                      historical={!!historicalPreview}
-                      indicatorWall
-                    />
-                    <Phase2Evidence data={ready} />
+                  )}
+                  {ready && <Phase2Evidence data={ready} />}
+                </section>
+                {ready && (
+                  <>
                     <details
                       id={`${panelId}-full-research`}
                       className="op-print-disclosure"

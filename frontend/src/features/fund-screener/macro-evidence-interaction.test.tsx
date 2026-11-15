@@ -10,6 +10,7 @@ import type {
   OpportunitySeries,
 } from "../../api/investment";
 import MacroContextStrip from "./components/MacroContextStrip";
+import { cycleFacts } from "./macro-cycle-overview";
 
 const macro = (
   code: string,
@@ -204,7 +205,7 @@ it("allows all remaining evidence groups and pending evidence to stay expanded i
       ).toBeVisible();
     }
   }
-  await open("待补充证据");
+  await open("待补充数据项 · 1 项");
   await open("利率与信用");
   expect(screen.getByRole("button", { name: "利率与信用" })).toHaveAttribute(
     "aria-expanded",
@@ -214,7 +215,7 @@ it("allows all remaining evidence groups and pending evidence to stay expanded i
     "通胀与成本",
     "四城地产",
     "全球风险与市场",
-    "待补充证据",
+    "待补充数据项 · 1 项",
   ]) {
     expect(screen.getByRole("button", { name: label })).toHaveAttribute(
       "aria-expanded",
@@ -322,7 +323,7 @@ it("preserves zero and old observations while merging missing, conflicted and un
         state: "UNAVAILABLE",
       },
     ],
-    series: [{ ...series("CN_T10"), value: null, state: "NOT_COLLECTED" }],
+    series: [{ ...series("CN_T10"), value: null, state: "NOT_COLLECTED", history: [] }],
   });
   const core = screen.getByRole("region", { name: "核心指标" });
   expect(within(core).getAllByRole("article")).toHaveLength(2);
@@ -331,7 +332,7 @@ it("preserves zero and old observations while merging missing, conflicted and un
   expect(
     screen.queryByRole("button", { name: "查看PPI同比完整证据" }),
   ).not.toBeInTheDocument();
-  await open("待补充证据");
+  await open("待补充数据项 · 4 项");
   const pending = screen.getByRole("region", { name: "待补充证据清单" });
   expect(within(pending).getByText(/PPI同比.*证据冲突/)).toBeInTheDocument();
   expect(within(pending).getByText(/M2_YOY.*待核对/)).toBeInTheDocument();
@@ -339,6 +340,53 @@ it("preserves zero and old observations while merging missing, conflicted and un
   expect(
     within(pending).getByRole("img", { name: "PPI同比 历史走势" }),
   ).toBeInTheDocument();
+});
+
+it("keeps known closing observations out of the folded pending data list", async () => {
+  const data: OpportunityContext = {
+    state: "READY",
+    items: [],
+    alphaPublic: {
+      observations: [{ code: "CN_T10", value: 4, referenceDate: "2026-10-17" }],
+    },
+    series: [
+      { ...series("CN_T10"), value: null, state: "NOT_COLLECTED" },
+      { ...series("CN_CSI300"), label: "沪深300", unit: "点", value: null, state: "CONFLICT" },
+      { ...series("CN_SH_COMP"), label: "上证指数", unit: "点", value: null, state: "NOT_COLLECTED", history: [] },
+    ],
+  };
+  expect(cycleFacts(data).find((fact) => fact.code === "CN_T10")?.value).toBe("1.90");
+  show(data);
+  expect(screen.getByRole("article", { name: "CN_T10" })).toHaveTextContent("1.9 %");
+  expect(screen.getByRole("article", { name: "沪深300" })).toHaveTextContent("旧期证据");
+  const toggle = screen.getByRole("button", { name: "待补充数据项 · 1 项" });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText(/上证指数.*暂无有效数值/)).not.toBeInTheDocument();
+  await userEvent.setup().click(toggle);
+  const pending = screen.getByRole("region", { name: "待补充证据清单" });
+  expect(within(pending).getByText(/上证指数.*暂无有效数值/)).toBeVisible();
+  expect(within(pending).queryByText(/CN_T10|沪深300/)).not.toBeInTheDocument();
+});
+
+it("labels the most recent Treasury observation separately from the report's observation", () => {
+  const effective = {
+    ...series("US_T10_NOMINAL"),
+    label: "美国10年期名义国债收益率",
+    value: 5.15,
+    changes: { ...series("US_T10_NOMINAL").changes, change5Samples: 22 },
+  };
+  const daily = withEnergy();
+  daily.report!.cycleInsights = {
+    macroSnapshot: {
+      items: [],
+      series: [{ ...effective, asOf: "2026-10-15", value: 5.1, sourceName: "美国财政部" }],
+    },
+  };
+  show({ state: "READY", items: [], series: [effective], dailyResearch: daily });
+  const reading = screen.getByRole("article", { name: effective.label });
+  expect(reading).toHaveTextContent("最新观察日 2026年10月16日");
+  expect(reading).toHaveTextContent("报告采用 2026年10月15日 的读数：5.1 % · 美国财政部");
+  expect(reading).toHaveTextContent("近5个可比较样本：+22 基点");
 });
 
 it("does not force unavailable observations into six primary cards", () => {
@@ -571,7 +619,7 @@ it("never promotes stale but conflicted or unverified values into collected prim
       "article",
     ),
   ).not.toBeInTheDocument();
-  await open("待补充证据");
+  await open("待补充数据项 · 2 项");
   expect(screen.getByText(/PPI同比.*证据冲突/)).toBeInTheDocument();
   expect(screen.getByText(/CPI_YOY.*待核对/)).toBeInTheDocument();
 });
@@ -597,7 +645,7 @@ it("keeps the actual permission reason beside an unavailable series", async () =
     items: [],
     series: [{ ...series("DXY"), value: null, state: "PERMISSION_REQUIRED" }],
   });
-  await open("待补充证据");
+  await open("待补充数据项 · 1 项");
   expect(screen.getByText(/DXY.*需要来源授权/)).toBeInTheDocument();
 });
 

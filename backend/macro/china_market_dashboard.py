@@ -39,6 +39,73 @@ async def add_live_dashboard_series(conn, series, now):
     return result
 
 
+def csi300_series_benchmark(series, now):
+    """Read the exact sourced, already-published close series used by the dashboard."""
+    from backend.jobs.opportunity_market import relative_strength_benchmark
+    from backend.macro.market_repository import SHANGHAI
+
+    row = next((row for row in series if row.get("code") == "CN_CSI300"), None)
+    if not row or row.get("state") not in {"READY", "STALE"}:
+        return relative_strength_benchmark(None, now)
+    source = row.get("sourceUri")
+    if source not in {
+        "https://quote.eastmoney.com/zs000300.html",
+        "https://www.csindex.com.cn/zh-CN/indices/index-detail/000300",
+    }:
+        return relative_strength_benchmark(None, now)
+    stamp = now.astimezone(SHANGHAI)
+    closed_day = stamp.date() if stamp.hour >= 16 else stamp.date() - timedelta(days=1)
+    points = []
+    for point in row.get("history", []):
+        day = _day(point.get("date"))
+        price = _number(point.get("value"))
+        retrieved = _stamp(point.get("retrievedAt"))
+        available = _stamp(point.get("availableAt"))
+        published_at = point.get("publishedAt")
+        published = _stamp(published_at)
+        if (
+            point.get("state") != "OBSERVED"
+            or point.get("sourceUri") != source
+            or point.get("definitionVersion") != "PRICE_CLOSE"
+            or point.get("unit") != "点"
+            or day is None or day > closed_day or day.weekday() >= 5
+            or not retrieved or not available or max(retrieved, available) > stamp
+            or published_at is not None and (not published or published > stamp)
+            or price is None or price <= 0
+        ):
+            continue
+        points.append({"date": day.isoformat(), "close": str(price)})
+    if not points or points[-1]["date"] != row.get("asOf"):
+        return relative_strength_benchmark(None, now)
+    return relative_strength_benchmark({
+        "dataQuality": "READY",
+        "asOf": row["asOf"],
+        "source": source,
+        "retrievedAt": row.get("retrievedAt"),
+        "availableAt": row.get("availableAt"),
+        "publishedAt": row.get("publishedAt"),
+        "points": points,
+    }, now)
+
+
+def newest_csi300_benchmark(saved, current):
+    if not current or current.get("state") != "READY":
+        return saved
+    if (
+        not isinstance(saved, dict)
+        or saved.get("state") != "READY"
+        or not isinstance(saved.get("points"), list)
+        or not saved["points"]
+    ):
+        return current
+    saved_day, current_day = _day(saved.get("asOf")), _day(current.get("asOf"))
+    if saved_day is None or current_day and current_day > saved_day:
+        return current
+    if current_day == saved_day and len(current.get("points", [])) > len(saved.get("points", [])):
+        return current
+    return saved
+
+
 def dashboard_series(code, label, unit, points, source_name, now, *, method):
     latest = points[-1] if points else {}
     previous = points[-2]["value"] if len(points) >= 2 else None

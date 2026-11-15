@@ -175,9 +175,11 @@ const signed = (value: number) => `${value > 0 ? "+" : ""}${value}`;
 function FedPricing({
   meetings,
   facts,
+  rateBasis = "市场最新观察",
 }: {
   meetings: FedRateExpectation[];
   facts: CycleFact[];
+  rateBasis?: string;
 }) {
   const nominal = facts.find((row) => row.code === "US_T10_NOMINAL");
   const real = facts.find((row) => row.code === "US_T10_REAL");
@@ -255,9 +257,10 @@ function FedPricing({
       })}
       {(nominal || real) && (
         <p>
+          <strong>{rateBasis} · </strong>
           {[
-            nominal && `美国 10 年名义利率 ${nominal.value}%`,
-            real && `实际利率 ${real.value}%`,
+            nominal && `美国 10 年名义利率 ${nominal.value}%${nominal.asOf ? `（${nominal.asOf.slice(0, 10)}）` : ""}`,
+            real && `实际利率 ${real.value}%${real.asOf ? `（${real.asOf.slice(0, 10)}）` : ""}`,
           ]
             .filter(Boolean)
             .join("，")}
@@ -360,6 +363,9 @@ export default function MacroCycleOverview({
     !!snapshot ||
     (data.dailyResearch?.state !== "READY" && !!report);
   const cutoff = retained ? cycleReportCutoff(data) : null;
+  const factBasis = snapshot || historical
+    ? "报告时点"
+    : cutoff ? "截至报告时点" : "市场最新观察";
   const observed = snapshot
     ? { ...data, ...snapshot, alphaPublic: null }
     : data;
@@ -440,7 +446,11 @@ export default function MacroCycleOverview({
               ))}
             </dl>
           </section>
-          <FedPricing meetings={meetings} facts={marketFacts} />
+          <FedPricing
+            meetings={meetings}
+            facts={marketFacts}
+            rateBasis={historical ? factBasis : undefined}
+          />
         </div>
         <div className="op-cycle-chart-context">
           {historical
@@ -470,7 +480,7 @@ export default function MacroCycleOverview({
         factView
           ? historical
             ? "历史宏观事实"
-            : "当前宏观事实"
+            : "今日宏观研判与核心事实"
           : "宏观周期与今日总纲"
       }
     >
@@ -501,7 +511,7 @@ export default function MacroCycleOverview({
             <ol className="op-cycle-chain" aria-label="全球利率与流动性推导链">
               {!!meetings.length && (
                 <ChainStep title="联储会议期货定价">
-                  <FedPricing meetings={meetings} facts={facts} />
+                  <FedPricing meetings={meetings} facts={facts} rateBasis={factBasis} />
                 </ChainStep>
               )}
               <ChainStep title="通胀与需求源头">
@@ -524,6 +534,7 @@ export default function MacroCycleOverview({
                 )}
               </ChainStep>
               <ChainStep title="核心流动性水位">
+                <p className="op-cycle-chart-context">{factBasis}</p>
                 <StepFacts
                   facts={facts}
                   codes={[

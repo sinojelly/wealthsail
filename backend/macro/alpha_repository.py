@@ -605,7 +605,7 @@ def merge_alpha_series(existing_rows, bundle, now):
         elif result[index].get("state") != "READY" and (
             row["state"] == "READY"
             or (
-                code == "M1_YOY"
+                code in {"M1_YOY", "CN_T10"}
                 and row["state"] == "STALE"
                 and result[index].get("value") is None
             )

@@ -230,6 +230,7 @@ async def read_daily_research(
     *,
     enabled=True,
     histories=None,
+    live_benchmark=None,
     start_window_minutes=120,
     schedule_mode="DAILY",
     schedule_time="07:00",
@@ -386,8 +387,16 @@ async def read_daily_research(
                             for row in representatives.values()
                         ),
                     ]
+            from backend.macro.china_market_dashboard import newest_csi300_benchmark
+
+            price_packet = packet
+            if live_benchmark and live_benchmark.get("state") == "READY":
+                price_packet = {**(packet or {})}
+                price_packet["relativeStrengthBenchmark"] = newest_csi300_benchmark(
+                    price_packet.get("relativeStrengthBenchmark"), live_benchmark,
+                )
             report = await refresh_report_fund_plans(
-                conn, report, stamp, histories=histories, packet=packet,
+                conn, report, stamp, histories=histories, packet=price_packet,
                 include_series=tenant_id is not None and user_id is not None,
                 tenant_id=tenant_id, user_id=user_id,
                 repair_nav=False,

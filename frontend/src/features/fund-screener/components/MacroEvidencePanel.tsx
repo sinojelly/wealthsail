@@ -2,6 +2,7 @@ import { useId, useState, type ReactNode } from "react";
 import type {
   MarketEvidence,
   OpportunityContext,
+  OpportunitySeries,
 } from "../../../api/investment";
 import {
   changeLabel,
@@ -160,6 +161,44 @@ const statusLabel = (state: string) =>
 const percent = (value: number | null | undefined) =>
   finite(value) ? `${metricValue(value * 100)}%` : "暂不可计算";
 
+const treasuryCodes = new Set(["US_T10_NOMINAL", "US_T10_REAL"]);
+const retainedCloseCodes = new Set(["CN_T10", "CN_SH_COMP", "CN_CSI300"]);
+
+function retainedReading(series: OpportunitySeries, historical?: boolean) {
+  if (
+    historical || !retainedCloseCodes.has(series.code) ||
+    series.state === "PERMISSION_REQUIRED" || finite(series.value)
+  ) return series;
+  const latest = (series.history ?? []).reduce<OpportunitySeries["history"][number] | undefined>(
+    (seen, point) =>
+      finite(point.value) && Number.isFinite(Date.parse(point.date)) &&
+      ["OBSERVED", "READY", "STALE"].includes(point.state) &&
+      (!seen || point.date > seen.date) ? point : seen,
+    undefined,
+  );
+  if (!latest) return series;
+  return {
+    ...series,
+    value: latest.value,
+    asOf: latest.date,
+    state: "STALE" as const,
+    sourceUri: latest.sourceUri ?? series.sourceUri,
+    sourceName: latest.sourceName ?? series.sourceName,
+    retrievedAt: latest.retrievedAt ?? null,
+    availableAt: latest.availableAt ?? null,
+    publishedAt: latest.publishedAt ?? null,
+    changes: {
+      ...series.changes,
+      previousValue: null,
+      periodChange: null,
+      change5Samples: null,
+      change20Samples: null,
+      median: null,
+      percentile: null,
+    },
+  };
+}
+
 function IndexEvidence({
   index,
   kind,
@@ -244,6 +283,7 @@ function evidenceRows({
   directionId,
   historical,
 }: Props): EvidenceRow[] {
+  const reportSeries = data.dailyResearch?.report?.cycleInsights?.macroSnapshot?.series ?? [];
   const rows: EvidenceRow[] = [
     ...data.items.map((item): EvidenceRow => ({
       id: `macro:${item.code}`,
@@ -272,6 +312,7 @@ function evidenceRows({
     })),
     ...(data.series ?? [])
       .filter((item) => historical || item.code !== "GASDESW")
+      .map((item) => retainedReading(item, historical))
       .map((item): EvidenceRow => {
         const change =
           item.frequency === "MONTHLY"
@@ -283,6 +324,12 @@ function evidenceRows({
             : item.changes.changeUnit === "pp"
               ? "个百分点"
               : unitLabel(item.changes.changeUnit, "") || null;
+        const treasury = treasuryCodes.has(item.code);
+        const reportReading = treasury && !historical && reportSeries.find((saved) =>
+          saved.code === item.code && !!saved.asOf && finite(saved.value) &&
+          (saved.asOf !== item.asOf || saved.value !== item.value) &&
+          ["OBSERVED", "READY", "STALE"].includes(saved.state),
+        );
         return {
           id: `series:${item.code}`,
           code: item.code,
@@ -292,7 +339,7 @@ function evidenceRows({
           date:
             item.frequency === "MONTHLY"
               ? monthLabel(item.referencePeriod ?? item.asOf)
-              : timeLabel(item.asOf),
+              : `${treasury ? (historical ? "报告观察日 " : "最新观察日 ") : ""}${timeLabel(item.asOf)}`,
           period:
             item.frequency === "MONTHLY"
               ? (item.referencePeriod ?? item.asOf)?.slice(0, 7)
@@ -303,7 +350,9 @@ function evidenceRows({
             item.frequency === "YTD"
               ? "年内累计值，不跨年比较。"
               : `${item.frequency === "MONTHLY" ? "连续月变化" : "近5个可比较样本"}：${finite(change) && unit ? `${change > 0 ? "+" : ""}${metricValue(change)} ${unit}` : "暂不可计算"}`,
-          reference: finite(item.metadata?.retailCnyPerTonne)
+          reference: reportReading
+            ? `报告采用 ${timeLabel(reportReading.asOf)} 的读数：${metricValue(reportReading.value)} ${unitLabel(reportReading.unit)}${reportReading.sourceName ? ` · ${reportReading.sourceName}` : ""}`
+            : finite(item.metadata?.retailCnyPerTonne)
             ? `同批次：${metricValue(item.metadata.retailCnyPerTonne)} 元/吨`
             : finite(item.changes.median)
               ? `历史样本中位数：${metricValue(item.changes.median)} ${unitLabel(item.unit, "")}`
@@ -584,11 +633,8 @@ function EvidenceContent({
             aria-controls={`${panelId}-pending`}
             onClick={() => toggleGroup("pending")}
           >
-            待补充证据
+            待补充数据项 · {pending.length} 项
           </button>
-          <small>
-            {pending.map((row) => row.label).join("、")}仍待补充或核对。
-          </small>
           {expandedGroups.has("pending") && (
             <section id={`${panelId}-pending`} aria-label="待补充证据清单">
               <ul>

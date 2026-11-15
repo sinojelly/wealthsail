@@ -163,7 +163,10 @@ it("keeps macro facts and strict plans before complete news in the market eviden
   });
   const news = screen.getByRole("region", { name: "每日事件研究" });
   expect(
-    macro.compareDocumentPosition(directions) &
+    macro.compareDocumentPosition(wall) & Node.DOCUMENT_POSITION_FOLLOWING,
+  ).toBeTruthy();
+  expect(
+    wall.compareDocumentPosition(directions) &
       Node.DOCUMENT_POSITION_FOLLOWING,
   ).toBeTruthy();
   expect(

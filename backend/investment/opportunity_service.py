@@ -264,6 +264,10 @@ async def get_context(
             source_results=collected.get("sourceResults", {}),
         )
     from backend.macro.alpha_repository import read_alpha_public, merge_alpha_series
+    from backend.macro.china_market_dashboard import (
+        add_live_dashboard_series,
+        csi300_series_benchmark,
+    )
     from backend.investment.theme_graph import read_themes, cached_nav_analysis
 
     with trace_stage("context.alpha_public"):
@@ -318,6 +322,9 @@ async def get_context(
             direction_model=model,
             now=now,
         )
+    with trace_stage("context.china_market_dashboard"):
+        series = await add_live_dashboard_series(conn, series, now)
+        benchmark = csi300_series_benchmark(series, now)
     with trace_stage("context.daily_research"):
         research_settings = get_settings()
         daily = await read_daily_research(
@@ -332,6 +339,7 @@ async def get_context(
                 research_settings, "daily_research_schedule_time", "07:00"
             ),
             histories=alpha_public.get("fundHistories"),
+            live_benchmark=benchmark,
             include_failure_industry_codes=can_manage_operations is True,
             tenant_id=tenant_id,
             user_id=user_id,
@@ -398,10 +406,6 @@ async def get_context(
     if "moneySupplySpread" in market_snapshot:
         live_gap = next(row for row in market_snapshot["series"] if row["code"] == "M1_M2_GAP")
         series = [row for row in series if row.get("code") != "M1_M2_GAP"] + [live_gap]
-    from backend.macro.china_market_dashboard import add_live_dashboard_series
-
-    with trace_stage("context.china_market_dashboard"):
-        series = await add_live_dashboard_series(conn, series, now)
     return {
         **base,
         **personal,

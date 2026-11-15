@@ -1,5 +1,5 @@
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 from decimal import Decimal
 from unittest.mock import AsyncMock
 
@@ -18,6 +18,36 @@ from backend.macro.china_market_dashboard import read_turnover
 
 
 NOW = datetime.fromisoformat("2026-11-13T18:00:00+08:00")
+
+
+def test_dashboard_prices_provide_an_exact_trading_day_fund_benchmark():
+    from backend.indicators.actionable_zones import _relative_strength
+    from backend.macro.china_market_dashboard import csi300_fallback, csi300_series_benchmark
+
+    days = [NOW.date() - timedelta(days=i) for i in reversed(range(90))]
+    points = [
+        {"date": d.isoformat(), "close": 4000 + i}
+        for i, d in enumerate(days)
+        if d.weekday() < 5
+    ]
+    snapshot = {
+        "source": "https://www.csindex.com.cn/zh-CN/indices/index-detail/000300",
+        "trendQuality": "READY",
+        "retrievedAt": NOW.isoformat(),
+        "points": points,
+    }
+    series = csi300_fallback(snapshot, NOW)
+    benchmark = csi300_series_benchmark([series], NOW)
+    assert benchmark["state"] == "READY"
+    assert benchmark["asOf"] == NOW.date().isoformat()
+    nav = [{"date": row["date"], "close": 1 + index / 100} for index, row in enumerate(points)]
+    measured = _relative_strength(nav, benchmark["points"])
+    assert measured["state"] == "READY"
+    assert measured["excessReturn20d"] > 0
+    assert _relative_strength(nav[:-5] + nav[-4:], benchmark["points"])["excessReturn20d"] is None
+
+    series["history"][-1]["availableAt"] = (NOW + timedelta(seconds=1)).isoformat()
+    assert csi300_series_benchmark([series], NOW)["state"] == "UNAVAILABLE"
 
 
 @pytest.mark.asyncio
