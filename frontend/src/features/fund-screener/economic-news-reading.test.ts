@@ -1,9 +1,31 @@
 import {
   classifyEconomicNews,
   economicEventQuestions,
+  economicImpactTag,
   economicNewsReading,
   isEmptyCalendarStory,
 } from "./economic-news-reading";
+
+it("translates identifiable official headlines while preserving the supplied summary", () => {
+  const summary = "The Committee issued its statement.";
+  expect(economicNewsReading("Federal Reserve issues FOMC statement", summary, []))
+    .toEqual({ title: "美联储发布联邦公开市场委员会声明", summary });
+  const headline = "Consumer Price Index - October 2026";
+  expect(economicNewsReading(headline, summary, []).title).toBe(headline);
+  expect(economicNewsReading(headline, summary, [
+    { title: headline, quote: null, href: "https://www.bls.gov/news.release/cpi.htm" },
+  ]).title).toBe("美国消费者价格指数 - October 2026");
+});
+
+it.each([
+  ["机器人融资", "机器人零部件订单承压", "机器人 · 偏空"],
+  ["算力支出计划", "若采购落地，可能提振算力需求", "AI算力 · 偏多"],
+  ["机器人融资", "个案尚未构成行业利好", "机器人 · 影响待观察"],
+  ["能源与市场", "油气可能走强。油气炼化业务也可能承压。", "影响待观察"],
+  ["联储声明", "", "影响待观察"],
+])("summarizes supported industry impact for %s", (title, impact, expected) => {
+  expect(economicImpactTag(title, impact).text).toBe(expected);
+});
 
 it("keeps the factual part of legacy editorial summaries and preserves the raw input", () => {
   const raw =

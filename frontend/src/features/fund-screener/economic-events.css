@@ -93,7 +93,8 @@
 .economic-event-teasers .economic-news-row {
   box-sizing: border-box;
   display: grid;
-  grid-template-columns: 92px 76px minmax(120px, 1.5fr) minmax(0, 1fr) 62px 14px;
+  grid-template-columns: 92px 76px minmax(0, 1fr) max-content max-content 14px;
+  grid-template-areas: "date category title impact source arrow";
   gap: 12px;
   align-items: center;
   list-style: none;
@@ -118,6 +119,7 @@
   outline-offset: -2px;
 }
 .economic-news-row h4 {
+  grid-area: title;
   font-size: 0.88rem;
   line-height: 1.65;
   font-weight: 650;
@@ -128,11 +130,13 @@
   white-space: nowrap;
 }
 .economic-news-date {
+  grid-area: date;
   font-variant-numeric: tabular-nums;
   font-size: 0.73rem;
   color: var(--op-muted, #5c6c7c);
 }
 .economic-news-category {
+  grid-area: category;
   font-size: 0.7rem;
   width: fit-content;
   padding: 3px 7px;
@@ -142,23 +146,31 @@
   white-space: nowrap;
 }
 .economic-news-impact {
-  min-width: 0;
+  grid-area: impact;
+  justify-self: start;
+  border-radius: 5px;
+  padding: 3px 7px;
+  background: var(--op-soft, #f1f6f5);
   color: var(--op-muted, #5c6c7c);
-  font-size: 0.76rem;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: 0.7rem;
 }
-.economic-news-row:not(:has(.economic-news-impact)) h4 {
-  grid-column: span 2;
+.economic-news-impact[data-tone="positive"] {
+  color: #08634f;
+  background: #e8f5ec;
+}
+.economic-news-impact[data-tone="negative"] {
+  color: #943525;
+  background: #fbeeea;
 }
 .economic-news-state {
+  grid-area: source;
   font-size: 0.68rem;
   color: var(--op-muted, #5c6c7c);
   white-space: nowrap;
   text-align: right;
 }
 .economic-news-arrow {
+  grid-area: arrow;
   color: var(--op-accent, #2c6b68);
   transition: transform 0.15s;
 }
@@ -257,21 +269,16 @@
 @media (max-width: 1050px) {
   .economic-news-row,
   .economic-event-teasers .economic-news-row {
-    grid-template-columns: 82px 76px minmax(0, 1fr) 62px 14px;
-    gap: 8px;
-  }
-  .economic-news-impact {
-    display: none;
-  }
-  .economic-news-row:not(:has(.economic-news-impact)) h4 {
-    grid-column: auto;
+    grid-template-columns: 82px 76px minmax(0, 1fr) max-content 14px;
+    grid-template-areas: "date category title source arrow" ". . impact . .";
+    gap: 4px 8px;
   }
 }
 @media (max-width: 620px) {
   .economic-news-row,
   .economic-event-teasers .economic-news-row {
     grid-template-columns: 72px minmax(0, 1fr) 12px;
-    gap: 8px;
+    grid-template-areas: "date title arrow" ". impact .";
     min-height: 60px;
     padding: 10px 4px;
   }

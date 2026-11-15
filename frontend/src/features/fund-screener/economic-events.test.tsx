@@ -111,6 +111,7 @@ it("shows one publication date and a compact title, keeping audit and summary be
   );
   expect(summary.querySelectorAll("time")).toHaveLength(1);
   expect(within(summary).getByText("本次事项1")).toBeVisible();
+  expect(within(summary).getByText("影响待观察")).toBeVisible();
   expect(
     within(summary).queryByText(/研究日期|引用来源|原文核对 1 项|发生了什么/),
   ).not.toBeInTheDocument();
@@ -138,6 +139,17 @@ it("shows one publication date and a compact title, keeping audit and summary be
   ).toBeVisible();
   await userEvent.click(summary);
   expect(within(card).getByText("独立事实1")).not.toBeVisible();
+});
+
+it("uses a Chinese reading title while keeping the official source headline accessible", async () => {
+  const data = context();
+  data.dailyResearch!.economicResearch!.observations.events[0].title =
+    "Federal Reserve issues FOMC statement";
+  render(<EconomicEvents data={data} />);
+  const article = screen.getByRole("article", { name: "Federal Reserve issues FOMC statement" });
+  await userEvent.click(within(article).getByText("美联储发布联邦公开市场委员会声明"));
+  await userEvent.click(within(article).getByText("查看原研究表述"));
+  expect(within(article).getByText("Federal Reserve issues FOMC statement")).toBeVisible();
 });
 
 it("keeps loaded archive category/date filters and pagination without dropping the report source deep link", async () => {

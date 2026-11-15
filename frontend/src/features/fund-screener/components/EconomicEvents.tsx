@@ -16,6 +16,7 @@ import {
 import { readingText, sourceTitle } from "../research-reading";
 import {
   economicEventQuestions,
+  economicImpactTag,
   economicNewsReading,
 } from "../economic-news-reading";
 import "../economic-events.css";
@@ -133,15 +134,29 @@ function PublicationDate({ raw }: { raw: string | null }) {
 }
 function storyReading(story: EconomicStory) {
   const text = economicNewsReading(story.title, story.summary, story.sources);
-  const scenario = story.scenarios.find(
+  const scenarios = story.scenarios.filter(
     (item) => item.condition.trim() && item.impact.trim(),
   );
+  const [scenario] = scenarios;
   const impact =
     story.impact ||
     (scenario
       ? `${/^(若|如果|当)/.test(scenario.condition) ? "" : "若"}${scenario.condition}，${scenario.impact}`
       : "");
-  return { ...text, impact };
+  const claims = story.impact || scenarios.map((item) => item.impact).join("。");
+  return { ...text, impact, tag: economicImpactTag(text.title, claims) };
+}
+
+function ImpactTag({ reading }: { reading: ReturnType<typeof storyReading> }) {
+  return (
+    <span
+      className="economic-news-impact"
+      data-tone={reading.tag.tone}
+      title={reading.impact || undefined}
+    >
+      {reading.tag.text}
+    </span>
+  );
 }
 function StoryDates({ story }: { story: EconomicStory }) {
   return (
@@ -234,11 +249,7 @@ function StoryCard({
           <PublicationDate raw={story.sourcePublishedAt} />
           <span className="economic-news-category">{story.category}</span>
           <h4 title={reading.title}>{readingText(reading.title, 220)}</h4>
-          {reading.impact && (
-            <span className="economic-news-impact" title={reading.impact}>
-              💡 {readingText(reading.impact, 90)}
-            </span>
-          )}
+          <ImpactTag reading={reading} />
           <small className="economic-news-state">
             {sourceBadge(story)}
           </small>
@@ -285,6 +296,7 @@ function StoryCard({
           )}
           <section aria-label="条件传导">
             <h5>可能怎样传导 · 原研究条件推演</h5>
+            {story.impact && <p>{readingText(story.impact, 1200)}</p>}
             {story.channels.length ? (
               <ul>
                 {story.channels.map((channel, index) => (
@@ -709,11 +721,7 @@ export function EconomicEventTeasers({
                   <h4 title={reading.title}>
                     {readingText(reading.title, 160)}
                   </h4>
-                  {reading.impact && (
-                    <span className="economic-news-impact">
-                      💡 {readingText(reading.impact, 90)}
-                    </span>
-                  )}
+                  <ImpactTag reading={reading} />
                   <small className="economic-news-state">
                     {sourceBadge(story)}
                   </small>

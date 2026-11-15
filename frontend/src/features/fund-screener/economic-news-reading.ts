@@ -1,6 +1,6 @@
 import type { EconomicCategory, EconomicSource } from "./economic-story-model";
 
-type NewsSource = Pick<EconomicSource, "title" | "quote">;
+type NewsSource = Pick<EconomicSource, "title" | "quote" | "href">;
 const overseas =
   /美国|美联储|英国|欧洲|欧元区|日本|韩国|伊朗|俄乌|俄罗斯|乌克兰|OPEC|中东|纳斯达克|标普|道琼斯|英伟达|美光|海外/i;
 const domestic =
@@ -20,6 +20,49 @@ const questionTopics = [
   /卫星|火箭|星链|Starship|航天/i,
 ];
 const otherSubjects = /英国|俄罗斯|乌克兰|俄乌|对俄|法国|加沙|欧盟/g;
+const officialTitles: Array<[RegExp, string, RegExp?]> = [
+  [/^Federal Reserve(?: Board)? issues FOMC statement(?=$|[.：:])/i, "美联储发布联邦公开市场委员会声明"],
+  [/^Minutes of the Federal Open Market Committee(?=$|[.,：:])/i, "联邦公开市场委员会会议纪要"],
+  [/^Consumer Price Index(?=$|\s*[-–—:])/i, "美国消费者价格指数", /^https:\/\/(?:www\.)?bls\.gov\//i],
+  [/^Producer Price Index(?:es)?(?=$|\s*[-–—:])/i, "美国生产者价格指数", /^https:\/\/(?:www\.)?bls\.gov\//i],
+  [/^(?:The )?Employment Situation(?=$|\s*[-–—:])/i, "美国就业形势报告", /^https:\/\/(?:www\.)?bls\.gov\//i],
+  [/^Personal Income and Outlays(?=$|[,：:])/i, "美国个人收入与支出", /^https:\/\/(?:www\.)?bea\.gov\//i],
+];
+
+const impactThemes: Array<[string, RegExp]> = [
+  ["AI算力", /AI\s*(?:算力|服务器|芯片)|算力|GPU|大模型基础设施/i],
+  ["油气", /原油|油价|油气|石油|天然气/],
+  ["航运", /航运|海运|运价|商船/],
+  ["机器人", /机器人/],
+  ["商业航天", /火箭|卫星|星链|航天|Starship/i],
+  ["黄金", /黄金|金价|贵金属/],
+  ["半导体", /半导体|存储芯片|光刻|晶圆|HBM/i],
+  ["医药", /创新药|医药|GLP-1|临床试验/i],
+  ["券商", /券商|证券行业/],
+  ["煤炭", /煤炭|动力煤|焦煤/],
+];
+
+export function economicImpactTag(title: string, impact: string) {
+  const themesIn = (text: string) =>
+    impactThemes.filter(([, pattern]) => pattern.test(text)).map(([label]) => label);
+  const subjects = themesIn(title);
+  const directional = impact.split(/[。；;\n]+/).flatMap((claim) => {
+    if (/尚未|未见|尚无|不构成|不是|并非|不会|未能|难以|相互抵消|分化|两面/.test(claim)) return [];
+    const positive = /偏多|利好|提振|受益|走强|上行动能/.test(claim);
+    const negative = /偏空|利空|承压|打压|压制|拖累|不利于/.test(claim);
+    if (positive === negative) return [];
+    const mentioned = themesIn(claim);
+    const labels = mentioned.length ? mentioned : subjects;
+    if (labels.length !== 1) return [];
+    return [{ label: labels[0], tone: positive ? "positive" : "negative" }];
+  });
+  const [first] = directional;
+  if (first && directional.every(({ label, tone }) => label === first.label && tone === first.tone))
+    return { text: `${first.label} · ${first.tone === "positive" ? "偏多" : "偏空"}`, tone: first.tone };
+
+  const [subject] = subjects;
+  return { text: subjects.length === 1 ? `${subject} · 影响待观察` : "影响待观察", tone: "neutral" };
+}
 
 /** A combined news digest is not evidence that all its subitems belong to this event. */
 export function economicEventQuestions(title: string, rows: readonly string[]) {
@@ -124,8 +167,12 @@ export function economicNewsReading(
     .join("")
     .replace(/[；;]\s*$/, "")
     .trim();
+  const headline = source?.title.trim() || cleanTitle || title;
+  const translation = officialTitles.find(([pattern, , origin]) =>
+    pattern.test(headline) && (!origin || sources.some(({ href }) => origin.test(href ?? ""))),
+  );
   return {
-    title: source?.title.trim() || cleanTitle || title,
+    title: translation ? headline.replace(translation[0], translation[1]) : headline,
     summary: cleaned || summary,
   };
 }
