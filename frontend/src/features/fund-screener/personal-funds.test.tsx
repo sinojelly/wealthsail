@@ -242,12 +242,18 @@ it("folds an ordinary owned fund, shows its reference profit in the summary, and
   expect(funds.getLatestFundQuotes).not.toHaveBeenCalled();
 });
 
-it.each(["-20.00", "-25.33"])(
-  "qualifies deep holding losses %s without removing the buy-zone badge",
-  async (loss) => {
+it.each([
+  { loss: "-20.00", priceState: "READY", deep: true, hasPlan: true },
+  { loss: "-15.00", priceState: "PARTIAL", deep: true, hasPlan: true },
+  { loss: "-14.99", priceState: "PARTIAL", deep: false, hasPlan: true },
+  { loss: "-59.80", priceState: "PARTIAL", deep: true, hasPlan: false },
+])(
+  "shows holding risk for $loss with price state $priceState and plan $hasPlan independently of buy status",
+  async ({ loss, priceState, deep, hasPlan }) => {
     vi.mocked(api.getStudyTracks).mockResolvedValue({ items: [], total: 0 });
     const plan = frozenPlan("006543");
     plan.indicators.navPercentile2y = 8.2;
+    plan.tracks[0].priceState = priceState;
     vi.mocked(personal.getPersonalFundsReference).mockResolvedValue({
       version: "personal-funds-reference-v1",
       source: "LOCAL_DATABASE_ONLY",
@@ -261,11 +267,12 @@ it.each(["-20.00", "-25.33"])(
           label: "浮亏观察",
           relationships: ["HELD"],
           investmentEligible: false,
-          plan,
+          plan: hasPlan ? plan : null,
           history: null,
           confirmedNav: null,
           currentEstimate: null,
-          missingReasons: [],
+          missingReasons:
+            priceState === "PARTIAL" ? ["LOCAL_PRICE_PLAN_INCOMPLETE"] : [],
           holdingProfit: {
             state: "AVAILABLE",
             shares: "100",
@@ -283,14 +290,23 @@ it.each(["-20.00", "-25.33"])(
     });
     show(<MyFundsWorkspace actor="deep-loss" />);
     const card = await screen.findByRole("article", { name: "浮亏观察" });
-    expect(card).toHaveTextContent("已入买区（低吸参考）");
-    expect(card).toHaveTextContent(
-      `深套控仓提醒：当前浮亏 ${loss}%，处于近2年 8.2% 分位`,
-    );
-    expect(card).toHaveTextContent(/站上20日均线/);
+    if (hasPlan) expect(card).toHaveTextContent("已入买区（低吸参考）");
+    const quick = screen.getByRole("region", { name: "今日操作速览表" });
+    if (deep) {
+      expect(card).toHaveTextContent(`深套控仓提醒：当前浮亏 ${loss}%`);
+      expect(card).toHaveTextContent(
+        priceState === "READY" ? /站上20日均线/ : /等净值资料补齐/,
+      );
+      const row = within(quick).getByRole("row", { name: /浮亏观察/ });
+      expect(row).toHaveTextContent("深套控仓观察");
+      if (hasPlan) expect(row).toHaveTextContent("已入买区（低吸参考）");
+    } else {
+      expect(card).not.toHaveTextContent("深套控仓提醒");
+      expect(quick).not.toHaveTextContent("深套控仓观察");
+    }
     expect(
       screen.getByRole("region", { name: "我的持仓总览" }),
-    ).toHaveTextContent("今日已入买区1 只");
+    ).toHaveTextContent(`今日已入买区${hasPlan ? 1 : 0} 只`);
   },
 );
 

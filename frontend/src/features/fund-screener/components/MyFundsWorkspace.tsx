@@ -321,38 +321,45 @@ function FundCardContent({
   );
 }
 
-function personalBuyGuidance(
+function personalHoldingGuidance(
   group: PersonalFundGroup,
   priority: ReturnType<typeof personalFundPriority>,
 ) {
   const profit = group.reference?.holdingProfit;
   const raw = profit?.state === "AVAILABLE" ? profit.profitPct : null;
+  if (!group.holding || !raw?.trim()) return null;
+  const change = Number(raw);
+  if (!Number.isFinite(change)) return null;
+  if (change <= -15) {
+    const historyIncomplete =
+      priority.track?.priceState !== "READY" ||
+      group.reference?.missingReasons.includes("LOCAL_PRICE_PLAN_INCOMPLETE");
+    const location =
+      priority.percentile == null
+        ? "，近2年净值分位待补齐"
+        : `，处于近2年 ${priority.percentile.toFixed(1)}% 分位`;
+    const advice = priority.stopTriggered
+      ? "暂停补仓，复核止损条件与赛道仓位。"
+      : historyIncomplete
+        ? "先核对赛道仓位，等净值资料补齐后再判断是否企稳。"
+        : "若该赛道仓位已重，先观察净值站上20日均线并企稳，再评估仓位。";
+    return {
+      tone: "deep",
+      title: "🟡 深套控仓提醒",
+      detail: `当前浮亏 ${change.toFixed(2)}%${location}。${advice}`,
+      advice,
+    };
+  }
   if (
-    raw == null ||
-    raw.trim() === "" ||
     !priority.inBuyZone ||
     priority.stopTriggered ||
     priority.track?.priceState !== "READY" ||
     group.reference?.plan?.entryBlocked ||
     group.reference?.plan?.subscriptionRestricted ||
-    priority.track?.entryBlocked ||
-    priority.track?.subscriptionRestricted
+    priority.track.entryBlocked ||
+    priority.track.subscriptionRestricted
   )
     return null;
-  const change = Number(raw);
-  if (change <= -20) {
-    const location =
-      priority.percentile == null
-        ? "，近2年净值分位待补齐"
-        : `，处于近2年 ${priority.percentile.toFixed(1)}% 分位`;
-    return {
-      tone: "deep",
-      title: "🟡 深套控仓提醒",
-      detail: `当前浮亏 ${change.toFixed(2)}%${location}。若该赛道仓位已重，先观察净值站上20日均线并企稳，再评估分批摊薄。`,
-      advice: "赛道仓位较重时，等待净值站上20日均线后复核。",
-    };
-  }
-  if (!Number.isFinite(change) || change <= -15) return null;
   const lowPercentile =
     priority.percentile != null && priority.percentile <= 35;
   return {
@@ -387,7 +394,7 @@ function FundCard({
     });
   }, [requestedOpen]);
   const profit = group.reference?.holdingProfit;
-  const guidance = personalBuyGuidance(group, priority);
+  const guidance = personalHoldingGuidance(group, priority);
   const signed = (value: string) =>
     `${Number(value) > 0 ? "+" : ""}${Number(value).toFixed(2)}`;
   const price = (value: number | string | null | undefined) =>
@@ -598,36 +605,43 @@ function HoldingOverview({ groups }: { groups: PersonalFundGroup[] }) {
 
 function quickOperationRow(group: PersonalFundGroup): OperationQuickRow | null {
   const plan = group.reference?.plan;
-  if (!plan) return null;
   const position = personalFundPriority(group);
-  if (!position.track || position.track.priceState !== "READY") return null;
-  const guidance = personalBuyGuidance(group, position);
+  const guidance = personalHoldingGuidance(group, position);
+  const deepLoss = guidance?.tone === "deep";
+  const ready = !!plan && position.track?.priceState === "READY";
+  if (!ready && !deepLoss) return null;
   const entryBlocked =
-    plan.entryBlocked ||
-    plan.subscriptionRestricted ||
-    position.track.entryBlocked ||
-    position.track.subscriptionRestricted;
-  const action = position.stopTriggered
-    ? { tone: "stop", advice: "暂停补仓，复核止损条件。" }
-    : position.inBuyZone
-      ? {
-          tone: "buy",
-          advice: entryBlocked
-            ? "先核对申购限制和入场条件。"
-            : (guidance?.advice ?? "按仓位与止损参考分批评估。"),
-        }
-      : position.nearSell
-        ? { tone: "sell", advice: "复核持仓止盈计划与卖区价位。" }
-        : position.nearBuy
-          ? { tone: "near", advice: "观察最新净值是否落入参考买区。" }
-          : null;
-  if (!action) return null;
+    plan?.entryBlocked ||
+    plan?.subscriptionRestricted ||
+    position.track?.entryBlocked ||
+    position.track?.subscriptionRestricted;
+  const action = !ready
+    ? null
+    : position.stopTriggered
+      ? { tone: "stop", advice: "暂停补仓，复核止损条件。" }
+      : position.inBuyZone
+        ? {
+            tone: "buy",
+            advice: entryBlocked
+              ? "先核对申购限制和入场条件。"
+              : (guidance?.advice ?? "按仓位与止损参考分批评估。"),
+          }
+        : position.nearSell
+          ? { tone: "sell", advice: "复核持仓止盈计划与卖区价位。" }
+          : position.nearBuy
+            ? { tone: "near", advice: "观察最新净值是否落入参考买区。" }
+            : null;
+  const advice =
+    deepLoss && action?.tone !== "stop" ? guidance.advice : action?.advice;
+  if (!advice) return null;
+  const confirmed = group.reference?.confirmedNav;
   return {
     id: group.key,
     name: fundDisplayName(group.label, group.code),
     code: group.code ?? "",
     plan,
-    currentNav: position.current,
+    currentNav:
+      position.current ?? (confirmed?.usable ? confirmed.value : null),
     status:
       position.inBuyZone || position.stopTriggered
         ? position.label
@@ -636,7 +650,9 @@ function quickOperationRow(group: PersonalFundGroup): OperationQuickRow | null {
           : position.nearSell
             ? `接近卖区（差 ${position.sellDistance!.toFixed(2)}%）`
             : position.label,
-    ...action,
+    tone: action?.tone,
+    advice,
+    caution: deepLoss ? "深套控仓观察" : undefined,
     holdingReturnPct:
       group.reference?.holdingProfit?.state === "AVAILABLE"
         ? group.reference.holdingProfit.profitPct
