@@ -4,8 +4,9 @@ import type {
   QuantitativeScanItem,
 } from "../../api/investment";
 import { fundOperationDistance } from "./fund-operation-distance";
-import { finitePrice } from "./quantitative-position";
+import { finitePrice, referenceTrack } from "./quantitative-position";
 import type { MacroCycleInsight } from "../../api/macro-cycle";
+import { fundDisplayName } from "./plan-display";
 
 export interface TodayPriority {
   rank: number;
@@ -39,6 +40,68 @@ export const TODAY_NEAR_BUY_PCT = 2;
 export const TODAY_NEAR_SELL_PCT = 5;
 const MAX_DEFAULT_EXPANDED = 8;
 const MIN_NAV_SAMPLES = 120;
+const PRICE_TOLERANCE = 0.0001;
+
+const namedTracks = [
+  [/沪深300/i, "INDEX:CSI300"],
+  [/中证A500/i, "INDEX:CSI_A500"],
+  [/中证500/i, "INDEX:CSI500"],
+  [/金融科技|金融IT/i, "FINTECH"],
+  [/机器人|具身智能/i, "ROBOT"],
+  [/军工|国防|航空航天|卫星产业|卫星通信|商业航天/i, "AEROSPACE"],
+  [/医药|医疗|创新药|生物科技|生物医药/i, "HEALTHCARE"],
+  [/食品饮料|白酒/i, "FOOD_BEVERAGE"],
+  [/新能源车|汽车|智能驾驶/i, "AUTOMOTIVE"],
+  [/银行|银行红利/i, "BANK"],
+  [/券商|证券公司/i, "BROKER"],
+  [/煤炭|煤业/i, "COAL"],
+] as const;
+const trackAliases = new Map([
+  ["DEFENCE", "AEROSPACE"],
+  ["COMMERCIAL_SPACE", "AEROSPACE"],
+  ["EVENT_COMMERCIAL_SPACE", "AEROSPACE"],
+  ["INNOVATIVE_DRUG", "HEALTHCARE"],
+  ["MEDICAL", "HEALTHCARE"],
+  ["PHARMA", "HEALTHCARE"],
+  ["MEDICINE", "HEALTHCARE"],
+]);
+
+function priceCoordinates(plan: ActionableZoneResult) {
+  const track = referenceTrack(plan);
+  return [
+    track?.entryZoneMin,
+    track?.entryZoneMax,
+    track?.sellZoneMin ?? track?.takeProfitT1,
+    track?.sellZoneMax ?? track?.takeProfitT2,
+    track?.stopLossPrice,
+  ].map(finitePrice);
+}
+
+function distinctPricePlans(plans: ActionableZoneResult[]) {
+  const kept: Array<{
+    plan: ActionableZoneResult;
+    levels: ReturnType<typeof priceCoordinates>;
+  }> = [];
+  for (const plan of plans) {
+    const levels = priceCoordinates(plan);
+    if (
+      !kept.some((known) =>
+        levels.every((value, index) => {
+          const other = known.levels[index];
+          return (
+            value === other ||
+            (value !== null &&
+              other !== null &&
+              Math.abs(value - other) <=
+                PRICE_TOLERANCE + Number.EPSILON * Math.max(value, other))
+          );
+        }),
+      )
+    )
+      kept.push({ plan, levels });
+  }
+  return kept.map(({ plan }) => plan);
+}
 
 function pendingNav(plan: ActionableZoneResult) {
   return (
@@ -66,6 +129,36 @@ function fundRegion(name: string) {
   if (/恒生|港股/.test(name)) return "HK";
   if (/纳斯达克|纳指|标普|美股/.test(name)) return "US";
   return /QDII|海外|全球|跨境/i.test(name) ? "OVERSEAS" : "CN";
+}
+
+function fundTrack(fund: TodayFund, industryIds: string[]) {
+  const plan = fund.plans[0];
+  if (plan.priceBasis !== "UNIT_NAV") return fund.key;
+  const name = fundDisplayName(fund.name, fund.code).replace(/\s+/g, "");
+  const namedTrack = namedTracks.find(([pattern]) => pattern.test(name))?.[1];
+  const sector = fund.plans.find(
+    (row) => (row as QuantitativeScanItem).discoverySector,
+  ) as QuantitativeScanItem | undefined;
+  const industry =
+    sector?.discoverySector ??
+    (industryIds.length === 1 ? industryIds[0] : undefined);
+  // Match the complete product name when the underlying track is unavailable.
+  const shareFamily = name.match(
+    /^(.+(?:指数|ETF|联接)(?:基金|发起式)*)([AC])(?:类|份额)?(?:[（(]人民币[)）]|人民币)?$/i,
+  )?.[1];
+  const track =
+    namedTrack ??
+    (industry && industry !== "BROAD"
+      ? (trackAliases.get(industry) ?? industry)
+      : undefined) ??
+    (shareFamily ? `PRODUCT:${shareFamily.toUpperCase()}` : fund.key);
+  return `${plan.market ?? "FUND_CN"}:${fundRegion(name)}:${track}`;
+}
+
+function isClassA(fund: TodayFund) {
+  return /A(?:类|份额)?(?:[（(]人民币[)）]|人民币)?$/i.test(
+    fundDisplayName(fund.name, fund.code).trim(),
+  );
 }
 
 function navDay(value: string | null | undefined) {
@@ -427,6 +520,27 @@ export function buildTodayBoard(
   const coverage = new Map(
     ordered.map((fund) => [fund, navCoverage(fund.plans[0], fund.code)]),
   );
+  const grouped = new Map<string, TodayFund[]>();
+  for (const fund of ordered) {
+    const sectors = observations.get(fund.code)?.industry?.industryIds ?? [];
+    const key = `${fund.priority.rank}:${fund.priority.tone}:${fundTrack(fund, sectors)}`;
+    const group = grouped.get(key) ?? [];
+    group.push(fund);
+    grouped.set(key, group);
+    fund.plans = distinctPricePlans(fund.plans);
+  }
+  const groups = [...grouped.values()].map((group) =>
+    group.sort(
+      (a, b) =>
+        personalOrder(a) - personalOrder(b) ||
+        Number(referenceReady(b.plans[0])) -
+          Number(referenceReady(a.plans[0])) ||
+        Number(coverage.get(b)!.verified) - Number(coverage.get(a)!.verified) ||
+        Number(isClassA(b)) - Number(isClassA(a)) ||
+        a.priority.percentile - b.priority.percentile ||
+        compareFunds(a, b),
+    ),
+  );
   const latestNav = ordered.reduce((latest, fund) => {
     const nav = coverage.get(fund)!;
     // Omit overseas calendars from the comparison with same-market funds.
@@ -451,7 +565,10 @@ export function buildTodayBoard(
       fund.priority.tone === "buy"
     );
   }
-  for (const fund of ordered.filter(canExpand).slice(0, MAX_DEFAULT_EXPANDED)) {
+  for (const fund of groups
+    .map(([representative]) => representative)
+    .filter(canExpand)
+    .slice(0, MAX_DEFAULT_EXPANDED)) {
     fund.priority.expanded = true;
   }
   insights.forEach((i) => {
@@ -491,5 +608,5 @@ export function buildTodayBoard(
       held.has(fund.code) &&
       (fund.priority.tone === "stop" || fund.priority.tone === "sell"),
   );
-  return { funds: ordered, insights, unpriced: missing, holdingAlerts };
+  return { funds: ordered, groups, insights, unpriced: missing, holdingAlerts };
 }

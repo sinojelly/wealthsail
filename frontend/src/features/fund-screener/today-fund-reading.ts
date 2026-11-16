@@ -4,28 +4,39 @@ import { finitePrice } from "./quantitative-position";
 import { readingText } from "./research-reading";
 import type { TodayFund } from "./today-action-board";
 
-function fundamentalText(value?: string | null) {
-  return readingText(
-    (value ?? "")
-      .split(/(?<=[。！？；\n])/)
-      .filter(
-        (sentence) =>
-          !/买区|卖区|追高|低吸|止盈|止损|加仓|减仓|建议买入|买入推荐|增配|风控规则|校验|审校|口径|RETRIEVAL_ONLY|样本不足/.test(
-            sentence,
-          ),
-      )
-      .join(""),
-    190,
-  );
+const internalResearch =
+  /\b(?:entryReady|entryBlocked|currentExecutable|READY|PARTIAL|RETRIEVAL_ONLY)\b|旧报告.{0,10}(?:未执行|等待补齐)|产业周期反方核查|冻结.{0,10}查询|输入申购|证据未闭合|部分依据可用|轨道仍标|内部校验|审校/i;
+const tradeComment =
+  /买区|卖区|追高|低吸|止盈|止损|加仓|减仓|建议买入|买入推荐|增配|风控规则|口径|样本不足/;
+
+function industryReading(value: string, code: string) {
+  let omitted = false;
+  const sentences = value.split(/(?<=[。！？；;\n])/).filter((sentence) => {
+    const crossFund = [...sentence.matchAll(/\d{6,}/g)].some((match) => {
+      const [digits] = match;
+      const suffix = sentence.slice(match.index + digits.length);
+      return digits !== code &&
+        !/^\s*(?:[%％.]|亿元|万元|元|万|亿|人|辆|台|套|吨|股)/.test(suffix) &&
+        (digits.length === 6 ? /^[0125]/.test(digits) : digits.includes(code) || /基金|左轨|右轨|候选/.test(sentence));
+    });
+    if (crossFund || internalResearch.test(sentence)) {
+      omitted = true;
+      return false;
+    }
+    return !tradeComment.test(sentence);
+  });
+  return {
+    text: readingText(sentences.join(""), 190),
+    original: omitted ? value : null,
+  };
 }
 
 export function todayFundReading(fund: TodayFund) {
   const plan = fund.plans[0];
   const position = fundOperationDistance(plan);
   const { tone } = fund.priority;
-  const direction = fund.insights
-    .map(({ thesis }) => fundamentalText(thesis))
-    .find(Boolean);
+  const read = (value?: string | null) => industryReading(value ?? "", fund.code);
+  const directions = fund.insights.map(({ thesis }) => read(thesis));
   const evidence = [
     ...(plan.industryCycle?.riskChecks ?? [])
       .filter(
@@ -38,14 +49,17 @@ export function todayFundReading(fund: TodayFund) {
     plan.industryCycle?.evidenceSummary,
     fund.industry?.driver,
     fund.industry?.summary,
-  ]
-    .map(fundamentalText)
-    .find(Boolean);
-  const macro =
+  ].map(read);
+  const macro = read(
     tone === "sell" || tone === "stop"
-      ? ""
-      : fundamentalText(plan.macroOpportunity?.rationale);
-  const insights = [...new Set([evidence, direction, macro].filter(Boolean))]
+      ? null
+      : plan.macroOpportunity?.rationale,
+  );
+  const insights = [...new Set([
+    evidence.find(({ text }) => text)?.text,
+    directions.find(({ text }) => text)?.text,
+    macro.text,
+  ].filter(Boolean))]
     .slice(0, 2)
     .join(" ");
   const industry = insights || "暂无可关联的行业催化或基本面更新。";
@@ -128,5 +142,10 @@ export function todayFundReading(fund: TodayFund) {
       : "净值及参考区间待补齐。",
     industry,
     advice,
+    audit: [...new Set(
+      [...evidence, ...directions, macro].flatMap(({ original }) =>
+        original ? [original] : [],
+      ),
+    )],
   };
 }

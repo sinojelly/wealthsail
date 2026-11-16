@@ -250,9 +250,26 @@ it("shows same-track buys and their logic alongside the right-trend evidence", a
   ]);
   expect(within(rows[0]).getByText(/上游价格走高/)).toBeVisible();
   expect(within(rows[0]).getByText(/关注煤炭价格与库存/)).toBeVisible();
+  const peers = screen.getByText("同赛道其它已入区基金（1 只）");
+  expect(peers.closest("details")).not.toHaveAttribute("open");
+  expect(rows[1]).not.toBeVisible();
+  fireEvent.click(peers);
   expect(
     within(rows[1].querySelector("summary")!).getByText("已入买区"),
   ).toBeVisible();
+  expect(rows[1].querySelector("summary")).toHaveTextContent(
+    /净值 .*买区 .*卖区 .*近两年分位/,
+  );
+  expect(within(rows[1]).queryByRole("img")).toBeNull();
+  fireEvent.click(peers);
+  fireEvent.click(
+    within(screen.getByRole("table", { name: "今日操作速览" })).getByRole(
+      "button",
+      { name: /161724/ },
+    ),
+  );
+  expect(peers.closest("details")).toHaveAttribute("open");
+  expect(rows[1]).toHaveAttribute("open");
   expect(within(rows[2]).getByText(/MA20 1.2180 > MA60 1.1450/)).toBeVisible();
   expect(within(rows[2]).getByText(/RSI14 53.5/)).toBeVisible();
   expect(within(rows[2]).getByText(/近20日 \+7.50%/)).toBeVisible();
@@ -261,6 +278,60 @@ it("shows same-track buys and their logic alongside the right-trend evidence", a
   expect(
     within(rows[0]).getAllByRole("img", { name: "161032单位净值走势" }),
   ).toHaveLength(1);
+});
+
+it("hides repeated price coordinates and labels genuinely different alternatives", () => {
+  const data = context();
+  const primary = plan("004432");
+  const same = plan("004432");
+  same.asOf = "2026-11-07";
+  same.tracks[0].entryZoneMin = "1.05009";
+  same.tracks[0].reasons = ["从另一研究主题收录"];
+  const different = plan("004432");
+  different.asOf = "2026-11-06";
+  different.tracks[0].track = "RIGHT_TREND";
+  different.tracks[0].entryZoneMin = "1.0350";
+  const report = data.dailyResearch!.report!;
+  report.discoveryActionableZones = [primary, same];
+  const { unmount } = renderWithSession(
+    <TodayFocus data={data} onViewEvidence={() => {}} />,
+  );
+  expect(screen.queryByText(/其它研究价位方案/)).toBeNull();
+
+  const next = {
+    ...data,
+    dailyResearch: {
+      ...data.dailyResearch!,
+      report: {
+        ...report,
+        discoveryActionableZones: [primary, same, different],
+      },
+    },
+  };
+  unmount();
+  renderWithSession(<TodayFocus data={next} onViewEvidence={() => {}} />);
+  fireEvent.click(screen.getByText("其它研究价位方案 · 1 项"));
+  expect(screen.getByText("右轨突破方案 · 2026年11月6日")).toBeVisible();
+  expect(screen.getByText("1.0350–1.1500")).toBeVisible();
+});
+
+it("shows sell thresholds and whether the price is near or above them in collapsed rows", () => {
+  const data = context();
+  data.dailyResearch!.report!.discoveryActionableZones = [
+    plan("000501", "2.0100"),
+    plan("000502", "1.3100"),
+  ];
+  renderWithSession(<TodayFocus data={data} onViewEvidence={() => {}} />);
+  const [high, near] = ["000501", "000502"].map((code) =>
+    screen
+      .getAllByTestId("today-fund-row")
+      .find((row) => row.dataset.fundCode === code)!
+      .querySelector("summary"),
+  );
+  expect(high).toHaveTextContent(/卖区 .*已超卖区上沿/);
+  expect(high).not.toHaveTextContent("买区");
+  expect(near).toHaveTextContent(/卖区 .*距卖区 \+/);
+  expect(near).not.toHaveTextContent("买区");
 });
 
 it("uses displayed current price and reference bands for urgency rather than a stale three-percent signal", () => {

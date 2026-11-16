@@ -7,7 +7,8 @@ import type {
 import { buildTodayBoard, type TodayFund } from "../today-action-board";
 import { fundDisplayName, planPrice } from "../plan-display";
 import { finitePrice, referenceTrack } from "../quantitative-position";
-import { sourceHref } from "../macro-display";
+import { sourceHref, timeLabel } from "../macro-display";
+import { fundOperationDistance } from "../fund-operation-distance";
 import { todayFundReading } from "../today-fund-reading";
 import ObservationSection from "./ObservationSection";
 import OpportunityFundReference from "./OpportunityFundReference";
@@ -74,14 +75,28 @@ function FundRow({
   expanded,
   onExpand,
   frozenNavHistories,
+  comparison = false,
 }: {
   fund: TodayFund;
   expanded: boolean;
   onExpand: (value: boolean) => void;
   frozenNavHistories?: Record<string, FundNavHistory | null>;
+  comparison?: boolean;
 }) {
   const plan = fund.plans[0];
-  const track = referenceTrack(plan);
+  const { track, current, sellLow, sellHigh, sellDistance, percentile } =
+    fundOperationDistance(plan);
+  const showSell = fund.priority.tone === "sell";
+  const sellStatus =
+    !showSell || current == null || sellHigh == null
+      ? null
+      : current > sellHigh
+        ? "已超卖区上沿"
+        : sellDistance === 0
+          ? "已入卖区"
+          : sellDistance != null
+            ? `距卖区 +${sellDistance.toFixed(2)}%`
+            : null;
   const rationale = todayFundReading(fund);
   const backtest = track?.buyZoneBacktest;
   const sources =
@@ -113,9 +128,28 @@ function FundRow({
           {fundDisplayName(fund.name, fund.code)} {fund.code}
         </strong>
         <span className="op-today-summary-prices">
-          净值 {planPrice(plan.currentPrice, plan)} · 买区{" "}
-          {planPrice(track?.entryZoneMin, plan)}–
-          {planPrice(track?.entryZoneMax, plan)}
+          净值 {planPrice(plan.currentPrice, plan)}
+          {(!showSell || comparison) && (
+            <>
+              {" "}
+              · 买区 {planPrice(track?.entryZoneMin, plan)}–
+              {planPrice(track?.entryZoneMax, plan)}
+            </>
+          )}
+          {(showSell || comparison) && (
+            <>
+              {" "}
+              · 卖区 {planPrice(sellLow, plan)}–{planPrice(sellHigh, plan)}
+              {sellStatus && `（${sellStatus}）`}
+            </>
+          )}
+          {comparison && (
+            <>
+              {" "}
+              · 近两年分位{" "}
+              {percentile == null ? "—" : `${percentile.toFixed(1)}%`}
+            </>
+          )}
         </span>
         {fund.priority.tone === "trend" && <RightTrendEvidence plan={plan} />}
       </summary>
@@ -177,8 +211,29 @@ function FundRow({
           {fund.plans.length > 1 && (
             <details className="op-today-alternatives">
               <summary>其它研究价位方案 · {fund.plans.length - 1} 项</summary>
-              {fund.plans.slice(1).map((p, i) => (
-                <QuantitativePricePanel key={i} plan={p} />
+              {fund.plans.slice(1).map((p, i) => {
+                const strategy = referenceTrack(p)?.track;
+                return (
+                  <div key={i}>
+                    <h5>
+                      {strategy === "RIGHT_TREND"
+                        ? "右轨突破方案"
+                        : strategy === "LEFT_VALUE"
+                          ? "左轨低吸方案"
+                          : "研究参考方案"}
+                      {p.asOf && ` · ${timeLabel(p.asOf)}`}
+                    </h5>
+                    <QuantitativePricePanel plan={p} basis="研究时" />
+                  </div>
+                );
+              })}
+            </details>
+          )}
+          {rationale.audit.length > 0 && (
+            <details className="op-today-raw-reading">
+              <summary>原始研判与核验说明</summary>
+              {rationale.audit.map((entry) => (
+                <p key={entry}>{entry}</p>
               ))}
             </details>
           )}
@@ -217,7 +272,7 @@ export default function TodayFocus({
     "⚪ 未入区 · 观望等待池",
   ];
   const groups = groupTitles.map((_, rank) =>
-    board.funds.filter((fund) => fund.priority.rank === rank),
+    board.groups.filter(([fund]) => fund.priority.rank === rank),
   );
   function changeExpansion(key: string, value: boolean) {
     setExpandedFunds((previous) => ({
@@ -229,21 +284,43 @@ export default function TodayFocus({
     const target = document.getElementById(fundLink(key));
     const waiting = target?.closest<HTMLDetailsElement>(".op-today-waiting");
     if (waiting) waiting.open = true;
+    const alternatives = target?.closest<HTMLDetailsElement>(
+      ".op-today-track-alternatives",
+    );
+    if (alternatives) alternatives.open = true;
     if (expand) changeExpansion(key, true);
     target?.scrollIntoView?.({ behavior: "smooth", block: "start" });
   }
-  const cards = (funds: TodayFund[]) =>
-    funds.map((fund) => (
-      <FundRow
-        key={`${identity}:${fund.key}`}
-        fund={fund}
-        expanded={
-          expandedFunds[`${identity}:${fund.key}`] ?? fund.priority.expanded
-        }
-        onExpand={(value) => changeExpansion(fund.key, value)}
-        frozenNavHistories={frozenNavHistories}
-      />
+  const card = (fund: TodayFund, comparison = false) => (
+    <FundRow
+      key={`${identity}:${fund.key}`}
+      fund={fund}
+      expanded={
+        expandedFunds[`${identity}:${fund.key}`] ?? fund.priority.expanded
+      }
+      onExpand={(value) => changeExpansion(fund.key, value)}
+      frozenNavHistories={frozenNavHistories}
+      comparison={comparison}
+    />
+  );
+  const cards = (tracks: TodayFund[][]) =>
+    tracks.map(([fund, ...peers]) => (
+      <div key={`${identity}:${fund.key}`}>
+        {card(fund)}
+        {!!peers.length && (
+          <details className="op-today-track-alternatives">
+            <summary>
+              {fund.priority.tone === "buy"
+                ? "同赛道其它已入区基金"
+                : "同赛道备选基金"}
+              （{peers.length} 只）
+            </summary>
+            {peers.map((peer) => card(peer, true))}
+          </details>
+        )}
+      </div>
     ));
+  const waitingCount = groups[4].flat().length + board.unpriced.length;
   return (
     <>
       <OperationQuickTable
@@ -301,16 +378,16 @@ export default function TodayFocus({
                   aria-label={groupTitles[index]}
                 >
                   <h3>
-                    {groupTitles[index]} · {members.length} 只
+                    {groupTitles[index]} · {members.flat().length} 只
                   </h3>
                   {cards(members)}
                 </section>
               ),
           )}
-          {groups[4].length + board.unpriced.length > 0 && (
+          {waitingCount > 0 && (
             <details className="op-today-waiting" key={identity}>
               <summary>
-                {groupTitles[4]} · {groups[4].length + board.unpriced.length} 只
+                {groupTitles[4]} · {waitingCount} 只
               </summary>
               {cards(groups[4])}
               {board.unpriced.map((fund) => (

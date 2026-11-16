@@ -131,6 +131,7 @@ it("preserves different dated plans but chooses the newest coordinates for urgen
   const value = data();
   const newest = plan("000102", 8);
   newest.asOf = "2026-11-13";
+  newest.tracks[0].entryZoneMin = "1.04";
   value.dailyResearch!.report!.mentionedFunds = [
     { fundCode: "000102", actionableZones: newest },
   ];
@@ -177,7 +178,7 @@ it("uses the valid displayed prices and only primary funds for theme badges", ()
     board.insights.find((row) => row.key === "研究主题:grid"),
   ).toMatchObject({ funds: [], priority: { label: "主题观察" } });
 });
-it("keeps each buy for a different fund distinct in the same track", () => {
+it("keeps each buy in the group and makes the watched fund its representative", () => {
   const value = data();
   const a = { ...plan("001631", 0), label: "天弘中证食品饮料ETF联接A" };
   const c = { ...plan("001632", 0), label: "天弘中证食品饮料ETF联接C" };
@@ -195,9 +196,14 @@ it("keeps each buy for a different fund distinct in the same track", () => {
       .map((f) => [f.code, f.priority.expanded]),
   ).toEqual([
     ["001632", true],
-    ["001631", true],
-    ["001633", true],
+    ["001631", false],
+    ["001633", false],
   ]);
+  expect(
+    board.groups
+      .find(([fund]) => fund.code === "001632")
+      ?.map(({ code }) => code),
+  ).toEqual(["001632", "001631", "001633"]);
 });
 
 it("automatically opens the first eight verified current buys", () => {
