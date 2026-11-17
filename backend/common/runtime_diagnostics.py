@@ -104,8 +104,11 @@ def preferred_diagnostic(*values):
         "ACCOUNT_UNAVAILABLE",
         "TRANSPORT_FAILED_UNCLASSIFIED",
     }
+    classified = next((item for item in safe if item["reasonCode"] not in unknown), None)
+    if classified is not None:
+        return classified
     return next(
-        (item for item in safe if item["reasonCode"] not in unknown),
+        (item for item in safe if "httpStatus" in item or "rpcCode" in item),
         safe[0] if safe else None,
     )
 
@@ -131,7 +134,13 @@ _HTTP = re.compile(
 _PATTERNS = (
     (
         "QUOTA_EXHAUSTED",
-        r"\b(?:insufficient_quota|usage_limit_reached|quota_exceeded)\b|\byou(?:'ve| have) hit your usage limit\b",
+        r"\b(?:insufficient_quota|usage_limit_reached|quota[_ ]exceeded)\b|"
+        r"\byou(?:['\u2019]ve| have) hit your usage limit\b|"
+        r"\byour workspace is out of credits\b|\byou hit your spend cap\b",
+    ),
+    (
+        "PROVIDER_UNAVAILABLE",
+        r"\bselected model is at capacity\b|\bflex capacity unavailable\b",
     ),
     (
         "AUTHENTICATION_FAILED",

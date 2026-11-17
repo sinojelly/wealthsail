@@ -520,9 +520,12 @@ class ExecutionObserver:
         elif kind in {"turn.failed", "error"}:
             self.recognized = self.partial = True
             self.proof_barrier = self.proof_barrier or "TURN_FAILED"
-            from backend.common.runtime_diagnostics import classify_failure
+            from backend.common.runtime_diagnostics import classify_failure, preferred_diagnostic
 
-            self.codex_diagnostic = classify_failure(value, origin="CLI", stage="CLI_STDOUT")
+            self.codex_diagnostic = preferred_diagnostic(
+                classify_failure(value, origin="CLI", stage="CLI_STDOUT"),
+                self.codex_diagnostic,
+            )
         elif kind in {"item.started", "item.updated", "item.completed"}:
             self.recognized = True
             item = value.get("item")

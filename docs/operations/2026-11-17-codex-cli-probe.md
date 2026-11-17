@@ -1,0 +1,93 @@
+# Codex CLI 研究失败排查
+
+在 NAS 终端查看失败时段的 Worker 和 Runner 日志。以下时段为 2026 年 11 月 17 日北京时间。
+
+```sh
+for service in worker codex-runner; do
+  sudo docker logs --timestamps \
+    --since '2026-11-17T07:00:00+08:00' \
+    --until '2026-11-17T07:05:00+08:00' \
+    "wealthsail-${service}-1" 2>&1 |
+    grep -E 'daily_research_|codex_execution_failed|runtime_stage=|reason_code='
+done
+```
+
+用 `run_id` 核对 Worker 记录，再按时间匹配 Runner 记录。`CLI_FAILED_UNCLASSIFIED` 表示现有日志没有识别出具体原因。历史日志仅保留诊断字段，无法从中还原原始 CLI 错误。
+
+## 验证当前模型请求
+
+下面的命令从运行中的 Runner 发起一次短模型请求，复用部署的 CLI、模型配置、认证环境和研究隔离参数。它会消耗少量模型额度。探针使用临时目录，不经过每日研究调度，不写报告或冷却记录。请在 NAS 终端查看输出，分享前删除 URL、请求 ID、凭据和账户信息。
+
+```sh
+sudo docker exec -i wealthsail-codex-runner-1 python - plain <<'PY'
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+from backend.integrations.codex_research import _isolation_arguments, public_environment
+
+mode = sys.argv[1]
+if mode not in {"plain", "schema"}:
+    raise SystemExit("expected plain or schema")
+model = (os.getenv("DAILY_RESEARCH_MODEL") or "").strip() or (
+    os.getenv("CODEX_MODEL") or ""
+).strip()
+
+with tempfile.TemporaryDirectory(prefix="wealthsail-codex-probe-") as directory:
+    root = Path(directory)
+    output = root / "last.txt"
+    args = [
+        os.getenv("CODEX_PATH", "/usr/local/bin/codex"),
+        "--search", "--ask-for-approval", "never", *_isolation_arguments(),
+        "exec", "--sandbox", "read-only", "--ephemeral", "--ignore-user-config",
+        "--skip-git-repo-check", "--output-last-message", str(output), "--json",
+    ]
+    prompt = "Reply with just OK. Do not use any tool."
+    if mode == "schema":
+        from backend.macro.daily_research import REPORT_SCHEMA
+
+        schema = root / "schema.json"
+        schema.write_text(json.dumps(REPORT_SCHEMA, ensure_ascii=False), encoding="utf-8")
+        args.extend(["--output-schema", str(schema)])
+        prompt = "Produce the shortest synthetic JSON that satisfies the supplied schema. Do not use any tool."
+    if model:
+        args.extend(["--model", model])
+
+    print(f"mode={mode} model={model or 'CLI default'}", flush=True)
+    try:
+        result = subprocess.run(
+            args + ["-"], cwd=directory, env=public_environment(os.environ, directory),
+            input=prompt.encode(), capture_output=True, timeout=90,
+        )
+    except subprocess.TimeoutExpired:
+        print("probe_timeout=90s")
+        raise SystemExit(124)
+
+    print(f"cli_exit={result.returncode} output_written={output.is_file()}")
+    for line in result.stdout.splitlines():
+        try:
+            event = json.loads(line)
+        except (ValueError, UnicodeError):
+            continue
+        if not isinstance(event, dict):
+            continue
+        kind = event.get("type")
+        if kind in {"error", "turn.failed"}:
+            detail = event.get("error") if kind == "turn.failed" else event
+            message = detail.get("message") if isinstance(detail, dict) else None
+            if isinstance(message, str):
+                print(json.dumps({"event": kind, "message": message[:1500]}))
+        elif kind in {"thread.started", "turn.started", "turn.completed"}:
+            print(kind)
+    if result.returncode and result.stderr:
+        print(json.dumps({"stderr_tail": result.stderr[-1500:].decode("utf-8", "replace")}))
+    raise SystemExit(result.returncode)
+PY
+```
+
+- `plain` 失败时，先根据 `error`、`turn.failed` 和 `stderr_tail` 定位。该模式无需研究输出 schema。
+- `plain` 成功后，可把命令第一行的 `plain` 改为 `schema`，用部署代码中的正式输出 schema 发起第二次探针。若这次才失败，查看是否返回了明确的 schema 拒绝消息。
+- 探针成功只证明当前这次请求可运行。完整日报还依赖实时报文、搜索和验收，历史失败仍需结合当时的证据判断。

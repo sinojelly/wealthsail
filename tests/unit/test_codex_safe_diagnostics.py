@@ -59,27 +59,77 @@ async def test_cli_exit_failure_has_safe_reason_without_raw_stderr(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "events,reason,status",
+    [
+        (
+            [
+                {
+                    "type": "turn.failed",
+                    "error": {"code": "insufficient_quota", "message": "private"},
+                }
+            ],
+            "QUOTA_EXHAUSTED",
+            None,
+        ),
+        (
+            [
+                {"type": "error", "message": "HTTP 429 Too Many Requests private"},
+                {"type": "turn.failed", "error": {"message": "turn failed"}},
+            ],
+            "RATE_LIMITED",
+            429,
+        ),
+        (
+            [
+                {"type": "error", "message": "unexpected status 400 Bad Request private"},
+                {"type": "turn.failed", "error": {"message": "turn failed"}},
+            ],
+            "CLI_FAILED_UNCLASSIFIED",
+            400,
+        ),
+        (
+            [
+                {"type": "error", "message": "You’ve hit your usage limit. private"},
+                {"type": "turn.failed", "error": {"message": "turn failed"}},
+            ],
+            "QUOTA_EXHAUSTED",
+            None,
+        ),
+        (
+            [{"type": "error", "message": "Quota exceeded. Check your plan and billing details."}],
+            "QUOTA_EXHAUSTED",
+            None,
+        ),
+        (
+            [
+                {"type": "turn.failed", "error": {"message": "turn failed"}},
+                {"type": "error", "message": "Selected model is at capacity."},
+            ],
+            "PROVIDER_UNAVAILABLE",
+            None,
+        ),
+    ],
+)
 async def test_stdout_failed_event_diagnostic_crosses_runner_client_and_daily_reason(
-    monkeypatch,
+    monkeypatch, events, reason, status
 ):
     async def execute(_args, **kwargs):
-        kwargs["stdout_observer"](
-            b'{"type":"turn.failed","error":{"code":"insufficient_quota","message":"private token=secret"}}\n'
-        )
+        for event in events:
+            kwargs["stdout_observer"]((json.dumps(event) + "\n").encode())
         return 1, b"", b""
 
     monkeypatch.setattr(codex_research, "_run", execute)
     with pytest.raises(codex_research.CodexExecutionError) as caught:
         await codex_research.run_codex_research("fixture", "private prompt", {})
     detail = codex_runner._error_detail(caught.value, "Codex execution failed")
-    assert detail.get("diagnostic", {}).get("reasonCode") == "QUOTA_EXHAUSTED"
+    assert detail["diagnostic"]["reasonCode"] == reason
+    assert detail["diagnostic"].get("httpStatus") == status
     wrapped = codex_client._failure_metadata(
         codex_client.CodexCallError("failed"), detail
     )
-    assert (
-        getattr(wrapped, "codex_diagnostic", {}).get("reasonCode") == "QUOTA_EXHAUSTED"
-    )
-    assert daily_research._canonical_reason_code(wrapped) == "QUOTA_EXHAUSTED"
+    assert wrapped.codex_diagnostic == detail["diagnostic"]
+    assert daily_research._canonical_reason_code(wrapped) == reason
     assert "private" not in json.dumps(detail)
 
 
