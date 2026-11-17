@@ -14,6 +14,16 @@ done
 
 用 `run_id` 核对 Worker 记录，再按时间匹配 Runner 记录。`CLI_FAILED_UNCLASSIFIED` 表示现有日志没有识别出具体原因。历史日志仅保留诊断字段，无法从中还原原始 CLI 错误。
 
+## 2026 年 11 月 18 日定位结果
+
+同一个 Runner 的 `plain` 探针完成，`schema` 探针返回 HTTP 400，错误代码为 `invalid_json_schema`，明确指出正式报告 schema 的 `required` 缺少 `cycleInsights`。该字段在 11 月 14 日的 `1b9f240` 中加入，原来的 `object | None` 还会生成空的 schema 分支。
+
+修复后的模型请求使用明确的周期字段类型，并让所有对象的 `required` 覆盖其属性。无证据的周期维度可返回 `null`，列表可为空。历史报告的读取和内容修复继续使用兼容模型。诊断识别嵌套在 CLI 事件 `message` 中的供应商 JSON 错误，将这种失败显示为 `CLI_SCHEMA_INVALID` 并保留 HTTP 400。
+
+本次 `stderr_tail` 同时出现模型目录刷新超时，正式 schema 请求已有明确的 400 拒绝响应。后续验证先核对修复后的 schema 能否完成。
+
+把本地提交同步到 NAS 并按现有版本更新流程重新构建和启动后端及前端服务后，先运行下面的 `schema` 探针。确认 `cli_exit=0`、`output_written=True` 和 `turn.completed`，再由管理员在页面手动触发完整研究。探针复用当前容器代码，更新源码后需要重建服务才能验证新 schema。
+
 ## 验证当前模型请求
 
 下面的命令从运行中的 Runner 发起一次短模型请求，复用部署的 CLI、模型配置、认证环境和研究隔离参数。它会消耗少量模型额度。探针使用临时目录，不经过每日研究调度，不写报告或冷却记录。请在 NAS 终端查看输出，分享前删除 URL、请求 ID、凭据和账户信息。

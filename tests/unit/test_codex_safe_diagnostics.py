@@ -109,6 +109,25 @@ async def test_cli_exit_failure_has_safe_reason_without_raw_stderr(
             "PROVIDER_UNAVAILABLE",
             None,
         ),
+        (
+            [
+                {
+                    "type": "error",
+                    "message": json.dumps(
+                        {
+                            "status": 400,
+                            "error": {
+                                "code": "invalid_json_schema",
+                                "message": "Invalid schema for response_format 'codex_output_schema': required is missing cycleInsights. private",
+                            },
+                        }
+                    ),
+                },
+                {"type": "turn.failed", "error": {"message": "turn failed"}},
+            ],
+            "CLI_SCHEMA_INVALID",
+            400,
+        ),
     ],
 )
 async def test_stdout_failed_event_diagnostic_crosses_runner_client_and_daily_reason(
@@ -131,6 +150,54 @@ async def test_stdout_failed_event_diagnostic_crosses_runner_client_and_daily_re
     assert wrapped.codex_diagnostic == detail["diagnostic"]
     assert daily_research._canonical_reason_code(wrapped) == reason
     assert "private" not in json.dumps(detail)
+
+
+@pytest.mark.parametrize(
+    "value,reason,status",
+    [
+        (
+            {"error": {"code": "invalid_json_schema", "status": 400}},
+            "CLI_SCHEMA_INVALID",
+            400,
+        ),
+        (
+            b'{"error":{"code":"invalid_json_schema","status":400,"message":"private"}}',
+            "CLI_SCHEMA_INVALID",
+            400,
+        ),
+        (
+            {"type": "error", "message": json.dumps({"error": {"code": "unknown_provider_code", "message": "private"}, "status": 400})},
+            "CLI_FAILED_UNCLASSIFIED",
+            400,
+        ),
+        (
+            "Invalid schema for response_format 'codex_output_schema': required must include every key in properties. private",
+            "CLI_SCHEMA_INVALID",
+            None,
+        ),
+        ("private schema discussion", "CLI_FAILED_UNCLASSIFIED", None),
+        (
+            {"type": "error", "message": " " * 8192 + '{"error":{"code":"invalid_json_schema"},"status":400}'},
+            "CLI_FAILED_UNCLASSIFIED",
+            None,
+        ),
+        (
+            {"type": "error", "message": '{"error":' + "[" * 2000 + '"private"'},
+            "CLI_FAILED_UNCLASSIFIED",
+            None,
+        ),
+    ],
+)
+def test_schema_rejection_and_nested_provider_errors_keep_only_closed_metadata(
+    value, reason, status
+):
+    from backend.common.runtime_diagnostics import classify_failure
+
+    result = classify_failure(value, origin="CLI", stage="CLI_STDOUT")
+    assert result["reasonCode"] == reason
+    assert result.get("httpStatus") == status
+    assert set(result) <= {"version", "origin", "stage", "reasonCode", "httpStatus"}
+    assert "private" not in json.dumps(result)
 
 
 def test_diagnostic_whitelist_rejects_arbitrary_fields_and_unsafe_values():

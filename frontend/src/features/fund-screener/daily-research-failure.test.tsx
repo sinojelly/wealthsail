@@ -93,6 +93,7 @@ it("describes a model timeout without claiming successful inference or business 
 it.each([
   ["WORKSPACE_ROUTING_TIMEOUT", "工作区路由发现超时"],
   ["CLI_FAILED_UNCLASSIFIED", "CLI 退出失败，具体原因未识别"],
+  ["CLI_SCHEMA_INVALID", "研究输出 Schema 不符合供应商要求"],
 ] as const)(
   "renders the persisted runtime failure %s without hiding its reason code",
   async (reasonCode, label) => {

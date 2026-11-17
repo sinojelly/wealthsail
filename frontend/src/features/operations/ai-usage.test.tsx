@@ -158,6 +158,32 @@ it("shows safe live CLI progress without confusing a completed model event with 
   expect(observed.queryByText(/PRIVATE/)).not.toBeInTheDocument();
 });
 
+it("shows a rejected research schema with its HTTP and CLI exit codes", async () => {
+  const data = structuredClone(aiUsageFixture);
+  Object.assign(data.tasks[0].calls[0], {
+    diagnostic: {
+      version: "codex-diagnostic-v1",
+      origin: "CLI",
+      stage: "CLI_STDOUT",
+      reasonCode: "CLI_SCHEMA_INVALID",
+      httpStatus: 400,
+      exitCode: 1,
+      message: "PRIVATE_SCHEMA_ERROR",
+    },
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => response(data)));
+  renderWithSession(<OperationsPage />);
+  await userEvent.click(screen.getByRole("tab", { name: "AI 用量" }));
+  await userEvent.click(
+    await screen.findByRole("button", { name: /展开.*2 次推理/ }),
+  );
+  const diagnosis = screen.getByLabelText("模型执行诊断");
+  expect(diagnosis).toHaveTextContent("研究输出 Schema 不符合供应商要求");
+  expect(diagnosis).toHaveTextContent("HTTP 400");
+  expect(diagnosis).toHaveTextContent("退出码 1");
+  expect(screen.queryByText(/PRIVATE_SCHEMA_ERROR/)).not.toBeInTheDocument();
+});
+
 it.each([
   ["RPC_RESPONSE_TIMEOUT", "RPC 返回超时错误"],
   ["WORKSPACE_ROUTING_TIMEOUT", "工作区路由发现超时"],
