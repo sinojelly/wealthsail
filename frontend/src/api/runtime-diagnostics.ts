@@ -1,6 +1,7 @@
 /** Closed backend runtime reasons shared by reports and operations. */
 export const runtimeFailureReasons = {
   CLI_FAILED_UNCLASSIFIED: "CLI 退出失败，具体原因未识别",
+  CLI_SCHEMA_INVALID: "研究输出 Schema 不符合供应商要求",
   AUTHENTICATION_FAILED: "供应商认证失败",
   ACCESS_DENIED: "供应商拒绝访问",
   RATE_LIMITED: "供应商请求限流",

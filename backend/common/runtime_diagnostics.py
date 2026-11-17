@@ -1,5 +1,6 @@
 """Pure closed runtime metadata; imports grant no execution authority."""
 
+import json
 import re
 
 VERSION = "codex-diagnostic-v1"
@@ -25,6 +26,7 @@ STAGES = frozenset(
 REASON_CODES = frozenset(
     {
         "CLI_FAILED_UNCLASSIFIED",
+        "CLI_SCHEMA_INVALID",
         "AUTHENTICATION_FAILED",
         "ACCESS_DENIED",
         "RATE_LIMITED",
@@ -114,6 +116,7 @@ def preferred_diagnostic(*values):
 
 
 _CODES = {
+    "invalid_json_schema": "CLI_SCHEMA_INVALID",
     "insufficient_quota": "QUOTA_EXHAUSTED",
     "usage_limit_reached": "QUOTA_EXHAUSTED",
     "quota_exceeded": "QUOTA_EXHAUSTED",
@@ -132,6 +135,10 @@ _HTTP = re.compile(
     re.I,
 )
 _PATTERNS = (
+    (
+        "CLI_SCHEMA_INVALID",
+        r"\binvalid schema for response_format\b",
+    ),
     (
         "QUOTA_EXHAUSTED",
         r"\b(?:insufficient_quota|usage_limit_reached|quota[_ ]exceeded)\b|"
@@ -167,21 +174,32 @@ def classify_failure(
 ):
     """Recognize explicit codes/statuses and narrow known messages, retaining none."""
     code, text, http = None, "", None
-    if isinstance(value, dict):
-        source = value.get("error") if isinstance(value.get("error"), dict) else value
-        code = source.get("code")
-        text = source.get("message") if isinstance(source.get("message"), str) else ""
-        for key in ("status", "status_code", "httpStatus"):
-            item = source.get(key)
-            if type(item) is int and 100 <= item <= 599:
-                http = item
-                break
-        if type(code) is int and -32768 <= code <= -32000:
-            numbers["rpcCode"] = code
-    elif isinstance(value, bytes):
-        text = value[:8192].decode("utf-8", errors="replace")
-    elif isinstance(value, str):
-        text = value[:8192]
+    # Codex exec embeds the provider's JSON error inside an event message.
+    # Bound both message size and envelope depth; only closed fields survive.
+    for _ in range(3):
+        if isinstance(value, dict):
+            source = value.get("error") if isinstance(value.get("error"), dict) else value
+            code = source.get("code", code)
+            text = source.get("message") if isinstance(source.get("message"), str) else ""
+            text = text[:8192]
+            for envelope in (source, value):
+                for key in ("status", "status_code", "httpStatus"):
+                    item = envelope.get(key)
+                    if type(item) is int and 100 <= item <= 599:
+                        http = item
+                        break
+            if type(code) is int and -32768 <= code <= -32000:
+                numbers["rpcCode"] = code
+        elif isinstance(value, bytes):
+            text = value[:8192].decode("utf-8", errors="replace")
+        elif isinstance(value, str):
+            text = value[:8192]
+        try:
+            value = json.loads(text)
+        except (ValueError, RecursionError):
+            break
+        if not isinstance(value, dict):
+            break
     reason = _CODES.get(code) if isinstance(code, str) else None
     if reason is None and re.search(
         r"\bworkspace\s+routing\s+discovery\s+timed\s+out\b", text, re.I
