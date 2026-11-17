@@ -188,26 +188,57 @@ class _Report(_Strict):
     topicCatalog: list[dict] = Field(default_factory=list, max_length=64)
 
 
-REPORT_SCHEMA = _Report.model_json_schema()
-REPORT_SCHEMA["required"].append("industryCycleReviews")
-REPORT_SCHEMA["required"].append("narrativeDirectionIds")
-REPORT_SCHEMA["required"].append("topicCatalog")
+class _CycleInsight(_Strict):
+    title: str | None = None
+    stage: str | None = None
+    summary: str | None = None
+    impact: str | None = None
+    action: str | None = None
+    industryId: str | None = None
+    label: str | None = None
+    driver: str | None = None
+    evidenceKind: Literal["OBSERVED_FACT", "MARKET_EXPECTATION", "MODEL_ASSESSMENT"]
+    asOf: str | None = None
+    sourceIds: list[str] = Field(default_factory=list)
+    importance: Literal["LOW", "MEDIUM", "HIGH"] | None = None
+
+
+class _CycleInsights(_Strict):
+    globalLiquidity: _CycleInsight | None = None
+    domesticCycle: _CycleInsight | None = None
+    marketRegime: _CycleInsight | None = None
+    keyFactors: list[_CycleInsight] = Field(default_factory=list)
+    industries: list[_CycleInsight] = Field(default_factory=list)
+
+
+class _ModelReport(_Report):
+    cycleInsights: _CycleInsights | None = None
+
+
+def _require_output_properties(schema):
+    """Make the outbound contract compatible with strict Structured Outputs."""
+    if isinstance(schema, dict):
+        if schema.get("type") == "object":
+            schema["required"] = list(schema.get("properties", {}))
+        for value in schema.values():
+            _require_output_properties(value)
+    elif isinstance(schema, list):
+        for value in schema:
+            _require_output_properties(value)
+
+
+REPORT_SCHEMA = _ModelReport.model_json_schema()
 _topic_schema = TopicProposal.model_json_schema()
 REPORT_SCHEMA["properties"]["topicCatalog"]["items"] = _topic_schema
 REPORT_SCHEMA["properties"]["industryCycleReviews"]["maxItems"] = 10
 REPORT_SCHEMA["properties"]["actionablePlans"]["maxItems"] = 0
-for _event_schema_name in ("_Event", "_Upcoming"):
-    REPORT_SCHEMA["$defs"][_event_schema_name]["required"].extend(
-        ("relatedTopicKeys", "relatedFormalDirectionKeys", "relatedMacroConcepts", "candidateConceptLabels")
-    )
 # New model requests must audit every direction. The permissive Python default
 # is only for reading pre-upgrade stored reports, never the outbound contract.
 _direction_schema = REPORT_SCHEMA["$defs"]["ValueDirectionProposal"]
-_direction_schema["required"].append("industryCycle")
-_direction_schema["required"].append("reviewIndustryIds")
 _direction_schema["properties"]["industryCycle"] = {
     "anyOf": [{"$ref": "#/$defs/IndustryCycleProposal"}, {"type": "null"}]
 }
+_require_output_properties(REPORT_SCHEMA)
 
 
 def _request_industry_scopes(packet):

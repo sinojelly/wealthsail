@@ -32,13 +32,58 @@ def test_cycle_research_tasks_reach_model_without_invented_current_quotes():
 def test_optional_cycle_envelope_never_becomes_a_schema_gate():
     schema = report_schema_for_packet({})
     assert "cycleInsights" in schema["properties"]
-    assert "cycleInsights" not in schema["required"]
+    assert "cycleInsights" in schema["required"]
     for raw in [None, [], 42, "结构偏差仍保留宏观总纲", {"marketRegime": "震荡整理"}]:
         report = validate_report(
             {"summary": "主报告保留", "cycleInsights": raw}, {}, {}, completed_at=NOW
         )
         assert report["executionStatus"] == "COMPLETED"
         assert report["summary"] == "主报告保留"
+
+
+def test_model_report_schema_has_typed_branches_and_requires_every_object_field():
+    from backend.macro.daily_research import REPORT_SCHEMA
+
+    def check(node, path="$"):
+        assert node, f"untyped schema at {path}"
+        assert "type" in node or "$ref" in node or "anyOf" in node, path
+        if node.get("type") == "object":
+            properties = node.get("properties", {})
+            assert node.get("additionalProperties") is False, path
+            assert set(node.get("required", [])) == set(properties), path
+            for key, child in properties.items():
+                check(child, path + "." + key)
+        if "items" in node:
+            check(node["items"], path + "[]")
+        for branch in node.get("anyOf", []):
+            check(branch, path + ".anyOf")
+        for name, definition in node.get("$defs", {}).items():
+            check(definition, path + ".$defs." + name)
+
+    check(REPORT_SCHEMA)
+    check(report_schema_for_packet({}))
+
+
+def test_outbound_cycle_schema_covers_prompt_fields_and_allows_missing_evidence():
+    schema = report_schema_for_packet({})
+    branches = schema["properties"]["cycleInsights"]["anyOf"]
+    assert {"type": "null"} in branches
+    ref = next(branch["$ref"] for branch in branches if "$ref" in branch)
+    cycle = schema["$defs"][ref.rsplit("/", 1)[1]]
+    assert set(cycle["properties"]) == {
+        "globalLiquidity", "domesticCycle", "marketRegime", "keyFactors", "industries",
+    }
+    for name in ("globalLiquidity", "domesticCycle", "marketRegime"):
+        assert {"type": "null"} in cycle["properties"][name]["anyOf"]
+    item_ref = cycle["properties"]["industries"]["items"]["$ref"]
+    item = schema["$defs"][item_ref.rsplit("/", 1)[1]]
+    fields = {
+        "title", "stage", "summary", "impact", "action", "industryId", "label", "driver",
+        "evidenceKind", "asOf", "sourceIds", "importance",
+    }
+    assert set(item["properties"]) == fields
+    for name in fields - {"sourceIds", "evidenceKind"}:
+        assert {"type": "null"} in item["properties"][name]["anyOf"]
 
 
 def test_cycle_insights_preserve_custom_industry_and_separate_expectation_from_fact():

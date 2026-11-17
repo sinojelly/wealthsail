@@ -234,12 +234,22 @@ def test_real_frozen_input_reduction_is_at_least_thirty_percent_without_mutation
     assert summary["old"]["projectionUtf8Bytes"] == 571818
     assert summary["oldDirectModelPacketUtf8Bytes"] == 570924
     assert summary["promptReductionPct"] >= 30
-    # The cycle dashboard intentionally adds one optional, permissive field.
-    # Keep the original no-unrelated-schema-drift protection for every other
-    # property and constraint, rather than accepting arbitrary schema changes.
+    # Allow the typed cycle extension and strict-output required lists.
+    # All other legacy field types and constraints must match the frozen schema.
     schema = deepcopy(REPORT_SCHEMA)
-    assert "cycleInsights" not in schema["required"]
     schema["properties"].pop("cycleInsights")
-    assert schema == legacy_prompt(packet, "ecf3f90")[2]
+    for name in ("_CycleInsights", "_CycleInsight"):
+        schema["$defs"].pop(name)
+    legacy_schema = legacy_prompt(packet, "ecf3f90")[2]
+    schema["title"] = legacy_schema["title"]
+
+    def constraints(value):
+        if isinstance(value, dict):
+            return {key: constraints(item) for key, item in value.items() if key != "required"}
+        if isinstance(value, list):
+            return [constraints(item) for item in value]
+        return value
+
+    assert constraints(schema) == constraints(legacy_schema)
     assert summary["originalPacketUnchanged"] is True
     assert path.read_bytes() == original
