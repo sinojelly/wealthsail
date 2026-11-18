@@ -54,7 +54,7 @@ def show_events(stdout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("plain", "schema", "search"))
+    parser.add_argument("mode", choices=("plain", "schema", "search", "schema-search"))
     parser.add_argument("--timeout", type=float, default=90)
     options = parser.parse_args()
     if not 1 <= options.timeout <= 1200:
@@ -73,13 +73,19 @@ def main():
             "--skip-git-repo-check", "--output-last-message", str(output), "--json",
         ]
         prompt = "Reply with just OK. Do not use any tool."
-        if options.mode == "schema":
+        if options.mode in {"schema", "schema-search"}:
             from backend.macro.daily_research import REPORT_SCHEMA
 
             schema = root / "schema.json"
             schema.write_text(json.dumps(REPORT_SCHEMA, ensure_ascii=False), encoding="utf-8")
             args.extend(["--output-schema", str(schema)])
             prompt = "Produce the shortest synthetic JSON that satisfies the supplied schema. Do not use any tool."
+            if options.mode == "schema-search":
+                prompt = (
+                    "Use web search exactly once to find the official Federal Reserve home page. "
+                    "Then output the shortest JSON satisfying the supplied schema, including that page in sources. "
+                    "Use empty arrays for unrelated lists and null where permitted. Do not make other tool calls."
+                )
         elif options.mode == "search":
             prompt = "Use web search once to find the official Federal Reserve home page. Reply with its title and URL only."
         if model:
