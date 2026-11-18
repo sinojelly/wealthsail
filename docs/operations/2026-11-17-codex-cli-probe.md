@@ -101,3 +101,23 @@ PY
 - `plain` 失败时，先根据 `error`、`turn.failed` 和 `stderr_tail` 定位。该模式无需研究输出 schema。
 - `plain` 成功后，可把命令第一行的 `plain` 改为 `schema`，用部署代码中的正式输出 schema 发起第二次探针。若这次才失败，查看是否返回了明确的 schema 拒绝消息。
 - 探针成功只证明当前这次请求可运行。完整日报还依赖实时报文、搜索和验收，历史失败仍需结合当时的证据判断。
+
+## 2026 年 11 月 18 日完整研究超时
+
+执行 `0a03ecd5-3090-45ac-af2d-df5dc350acfd` 的 Worker、Runner 和 API 均运行 `a21301e`。容器没有重启或 OOM。研究模型总时限配置为 1200 秒，流水线总时限为 7200 秒。CLI 观测于北京时间 07:01:17 开始，最后一个可解析事件在 07:01:26，07:21:17 达到 CLI 总时限。Worker 于 07:21:19 确认进程已退出，数据库占用随后以 `REMOTE_RUNNER` 回执释放。
+
+当前容器的报告 schema 已包含 `required.cycleInsights`，本次账户查询均成功。保存的调用观测没有模型完成事件，搜索和工具计数为未知，Codex 持久日志库在该时段也没有记录。现有证据尚不能确定等待发生在模型、网络或搜索工具。
+
+同步当前源码后，在 NAS 项目根目录运行下面的短探针。命令通过标准输入把本地脚本传入已运行的容器，使用该容器的模型和报告 schema。每次探针会发起真实合成模型请求并消耗额度。
+
+```sh
+sudo docker exec -i wealthsail-codex-runner-1 python - schema < scripts/diagnose_codex_research.py
+```
+
+如果 schema 探针完成，再执行一次搜索探针。
+
+```sh
+sudo docker exec -i wealthsail-codex-runner-1 python - search < scripts/diagnose_codex_research.py
+```
+
+新脚本在超时时保留部分事件、CLI 警告和 stderr 线索，并记录总耗时和事件顺序。默认每次最多等待 90 秒。分享输出前核对账户信息。schema 完成而 search 超时时，继续核对搜索路径的错误；两者都完成时，继续针对完整研究输入和长推理耗时定位。短探针的完成不能代替完整研究验收。
