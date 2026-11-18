@@ -133,3 +133,30 @@ sudo docker exec -i wealthsail-codex-runner-1 python - schema-search < scripts/d
 ```
 
 该探针只请求一次搜索和最短的合成 JSON。若完成，后续应复用被冻结的完整输入诊断长上下文和真实研究工作量；若超时，检查它停在搜索完成之前还是之后。两种情况均保留部分事件，不能仅凭超时断言某个上游组件发生故障。
+
+组合探针已于 11 月 18 日晚完成，用时 45.98 秒，并观察到网页搜索完成和 `turn.completed`。接下来用冻结材料重建完整输入，仅要求模型返回 `OK`，检查长上下文请求。此探针提交约 500 KB 输入，消耗会高于前述短探针，最长等待 180 秒。
+
+同步脚本后，在 NAS 项目根目录执行下面的 Bash 命令。Worker 只读取指定执行的公共材料，数据通过管道传给 Runner。脚本直接由宿主机传入当前容器。
+
+```sh
+sudo -v
+set -o pipefail
+sudo docker exec -i wealthsail-worker-1 \
+  python -c "$(cat scripts/diagnose_codex_research.py)" export-input \
+  --run-id 0a03ecd5-3090-45ac-af2d-df5dc350acfd |
+sudo docker exec -i wealthsail-codex-runner-1 \
+  python -c "$(cat scripts/diagnose_codex_research.py)" input-read --timeout 180
+```
+
+NAS 只读验证已确认重建提示为 499,676 字节，跨容器传输哈希匹配。该重建提示与当时记录的原始提示哈希不同，脚本会显示 `original_hash_matches=false`；它用于相同冻结材料的长输入对照。原始调用的逐字节复现仍需查明重建差异。
+
+结果中的 `matches_requested_reply=true` 表示模型按探针要求返回 `OK`。完成后再检查完整研究的实际搜索、推理和输出耗时；如果本探针超时，先处理大输入请求的等待问题。该探针在模型配置中关闭网页搜索，将原始研究指令作为诊断数据传入。
+
+真实研究的新增日志随后端镜像部署后生效。管理员手动研究期间，用下面的命令查看事件类型、相对耗时，以及退出时的 stdout/stderr 字节数和最后活动时间。
+
+```sh
+sudo docker logs -f --timestamps --since 1m wealthsail-codex-runner-1 2>&1 |
+  grep --line-buffered -E 'codex_research_event|codex_research_stream|codex_execution_failed'
+```
+
+事件日志记录固定枚举与数值。非致命 CLI 警告类型 `item.type=error` 会被识别，后续真实搜索计数可继续保留。全程无新事件仍不足以区分模型内部思考与上游网络等待，需要结合最后输出流活动时间及供应商错误判断。
