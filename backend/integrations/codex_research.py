@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import shutil
@@ -28,6 +29,7 @@ from backend.common.runtime_diagnostics import (
 _LATE_SPAWNS = set()
 _OWNED_CLEANUPS = set()
 _MAX_PENDING_OPERATIONS = 16
+logger = logging.getLogger("wealthsail.codex_execution")
 
 
 class CodexUnavailableError(Exception):
@@ -406,10 +408,16 @@ async def _run(args, *, cwd, env, input_data=None, timeout=15, stdout_observer=N
         lifecycle.started()
 
     stderr_diagnostic = StderrDiagnostic()
+    stream_started = asyncio.get_running_loop().time()
+    stream_bytes = {"stdout": 0, "stderr": 0}
+    stream_last_ms = {"stdout": None, "stderr": None}
 
     async def read(stream, keep):
         chunks, size = [], 0
         while chunk := await stream.read(65536):
+            name = "stdout" if keep else "stderr"
+            stream_bytes[name] += len(chunk)
+            stream_last_ms[name] = int((asyncio.get_running_loop().time() - stream_started) * 1000)
             if keep and stdout_observer is not None:
                 stdout_observer(chunk)
             if not keep:
@@ -472,6 +480,14 @@ async def _run(args, *, cwd, env, input_data=None, timeout=15, stdout_observer=N
                 interrupted = True
         if interrupted:
             raise asyncio.CancelledError
+        if stdout_observer is not None:
+            logger.info(
+                "codex_research_stream call_id=%s exit_code=%s stdout_bytes=%s stderr_bytes=%s "
+                "last_stdout_ms=%s last_stderr_ms=%s",
+                lifecycle.identity["callId"] if lifecycle is not None else "-",
+                process.returncode, stream_bytes["stdout"], stream_bytes["stderr"],
+                stream_last_ms["stdout"], stream_last_ms["stderr"],
+            )
 
 
 async def preflight_codex(executable=None, *, environment=None):

@@ -365,11 +365,12 @@ async def test_account_eof_retains_only_recognized_stderr_classification(monkeyp
 
 @pytest.mark.asyncio
 async def test_real_subprocess_stderr_is_classified_and_returned_without_content(
-    tmp_path,
+    tmp_path, caplog,
 ):
     import os
     import sys
 
+    caplog.set_level("INFO", logger="wealthsail.codex_execution")
     code, stdout, stderr = await codex_research._run(
         [
             sys.executable,
@@ -379,11 +380,16 @@ async def test_real_subprocess_stderr_is_classified_and_returned_without_content
         cwd=str(tmp_path),
         env=os.environ.copy(),
         timeout=10,
+        stdout_observer=lambda chunk: None,
     )
     assert code == 3 and stdout == b"" and stderr == b""
     assert stderr.codex_diagnostic["reasonCode"] == "RATE_LIMITED"
     assert stderr.codex_diagnostic["httpStatus"] == 429
     assert "private" not in str(stderr.codex_diagnostic)
+    assert "codex_research_stream" in caplog.text
+    assert "stdout_bytes=0 stderr_bytes=22" in caplog.text
+    assert "last_stderr_ms=" in caplog.text
+    assert "private" not in caplog.text
 
 
 @pytest.mark.asyncio

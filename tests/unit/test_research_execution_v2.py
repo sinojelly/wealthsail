@@ -221,3 +221,60 @@ def test_unknown_item_type_only_revokes_a_reused_identity(unknown_first):
     ) == {"task-1"}
     assert len(receipt["queryReceipts"]) == 1
     assert "PRIVATE" not in json.dumps(receipt)
+
+
+def test_nonfatal_warning_keeps_completed_search_counts_and_logs_only_event_shapes(
+    caplog, monkeypatch
+):
+    monkeypatch.setattr(execution, "monotonic", lambda: 0)
+    observer = execution.ExecutionObserver()
+    monkeypatch.setattr(execution, "monotonic", lambda: 1.25)
+    with caplog.at_level("INFO", logger="wealthsail.codex_execution"):
+        observer.feed(
+            encoded(
+                {"type": "thread.started", "thread_id": "PRIVATE_THREAD"},
+                {
+                    "type": "item.completed",
+                    "item": {
+                        "type": "error",
+                        "id": "PRIVATE_WARNING",
+                        "message": "PRIVATE_WARNING_BODY",
+                    },
+                },
+                event("PRIVATE_SEARCH", kind="item.started"),
+                event("PRIVATE_SEARCH"),
+                {"type": "turn.completed", "text": "PRIVATE_OUTPUT"},
+            )
+        )
+    receipt = observer.finish()
+    assert receipt["coverage"] == "COMPLETE"
+    assert receipt.get("unknownEventCount", 0) == 0
+    assert receipt["counts"]["searchQueries"] == 1
+    assert execution.executed_task_ids(receipt, manifest("PRIVATE_SEARCH")) == {"task-0"}
+    assert observer.progress()["completedToolActions"] == 1
+    assert "event_type=item.completed item_type=error elapsed_ms=1250" in caplog.text
+    assert "event_type=item.started item_type=web_search" in caplog.text
+    assert "PRIVATE" not in caplog.text
+
+
+def test_event_shape_logs_are_capped_and_unknown_types_never_enter_logs(caplog):
+    observer = execution.ExecutionObserver()
+    events = [
+        {
+            "type": "PRIVATE_EVENT",
+            "item": {"type": "PRIVATE_ITEM", "id": "PRIVATE_ID"},
+        },
+        {
+            "type": "item.completed",
+            "item": {"type": ["PRIVATE_ITEM"], "id": "PRIVATE_ID"},
+        },
+    ]
+    events.extend({"type": "turn.started"} for _ in range(130))
+    with caplog.at_level("INFO", logger="wealthsail.codex_execution"):
+        observer.feed(encoded(*events))
+    records = [row for row in caplog.records if row.name == "wealthsail.codex_execution"]
+    assert len(records) == 129
+    assert "event_type=UNKNOWN item_type=UNKNOWN" in records[0].getMessage()
+    assert "event_type=item.completed item_type=UNKNOWN" in records[1].getMessage()
+    assert "codex_research_events_suppressed limit=128" in records[-1].getMessage()
+    assert "PRIVATE" not in caplog.text

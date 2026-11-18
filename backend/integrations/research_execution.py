@@ -8,6 +8,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 import hashlib
 import json
+import logging
 import re
 from time import monotonic
 import unicodedata
@@ -17,6 +18,7 @@ LEGACY_VERSION = "research-execution-v1"
 MAX_RECEIPTS = 256
 MAX_ITEMS = 1024
 MAX_LINE_BYTES = 256 * 1024
+MAX_EVENT_LOGS = 128
 SOFT_QUERY_LIMIT = 50
 EXECUTION_TRANSPORT_HEADER = "X-WealthSail-Execution-Receipt-Reason"
 EXECUTION_TRANSPORT_REASONS = frozenset(
@@ -65,7 +67,21 @@ _NON_WEB_ITEMS = {
     "mcp_tool_call",
     "collab_tool_call",
     "todo_list",
+    "error",
 }
+_EVENT_TYPES = frozenset(
+    {
+        "thread.started",
+        "turn.started",
+        "turn.completed",
+        "turn.failed",
+        "error",
+        "item.started",
+        "item.updated",
+        "item.completed",
+    }
+)
+logger = logging.getLogger("wealthsail.codex_execution")
 _TOOL_ITEMS = {
     "web_search",
     "command_execution",
@@ -340,6 +356,34 @@ class ExecutionObserver:
         self.page_targets = {}
         self.progress_unknown = False
         self.codex_diagnostic = None
+        self.logged_events = 0
+
+    def _log_event(self, value):
+        elapsed = max(0, int((monotonic() - self.started_clock) * 1000))
+        if self.logged_events >= MAX_EVENT_LOGS:
+            if self.logged_events == MAX_EVENT_LOGS:
+                logger.info(
+                    "codex_research_events_suppressed limit=%s elapsed_ms=%s",
+                    MAX_EVENT_LOGS,
+                    elapsed,
+                )
+                self.logged_events += 1
+            return
+        self.logged_events += 1
+        kind = value["type"] if value["type"] in _EVENT_TYPES else "UNKNOWN"
+        item = value.get("item")
+        item_type = item.get("type") if isinstance(item, dict) else None
+        if isinstance(item_type, str) and item_type in _NON_WEB_ITEMS | {"web_search"}:
+            safe_item_type = item_type
+        else:
+            safe_item_type = "UNKNOWN" if item is not None else "-"
+        logger.info(
+            "codex_research_event index=%s event_type=%s item_type=%s elapsed_ms=%s",
+            self.logged_events,
+            kind,
+            safe_item_type,
+            elapsed,
+        )
 
     def _observe_progress(self, value):
         self.last_event_at = datetime.now(timezone.utc).isoformat()
@@ -510,6 +554,7 @@ class ExecutionObserver:
         if not isinstance(kind, str):
             self._damage()
             return
+        self._log_event(value)
         self._observe_progress(value)
         if kind == "thread.started":
             self.recognized = self.thread_started = True
