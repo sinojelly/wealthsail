@@ -97,15 +97,17 @@ async def _read(pool, ctx, codes, now):
         targets = _targets(by_code)
         quotes = await repository.read_quotes(conn, targets)
         states = await repository.read_states(conn, targets)
+        mapping_states = await repository.read_mapping_states(conn, codes)
     return (
         by_code,
         quotes,
         states,
         session_state(now, trading_day, next_trading_date=next_day),
+        mapping_states,
     )
 
 
-def _present(codes, by_code, quotes, states, session, now):
+def _present(codes, by_code, quotes, states, session, mapping_states, now):
     items = []
     for code in codes:
         targets = sorted(
@@ -113,6 +115,37 @@ def _present(codes, by_code, quotes, states, session, now):
             key=lambda target: _priority.get(target.get("relationKind"), 99),
         )
         reasons = []
+        lookup = mapping_states.get(code)
+        if lookup is None:
+            mapping_lookup = {
+                "status": "READY" if targets else "NOT_REQUESTED",
+                "refreshAllowed": not bool(targets),
+                "nextCheckAt": None,
+                "reasonCode": None,
+            }
+        else:
+            pending = lookup["status"] == "PENDING"
+            lease_until = _stamp(lookup.get("leaseUntil"))
+            running = (
+                lookup["status"] == "RUNNING"
+                and lease_until is not None
+                and lease_until > now
+            )
+            next_check = _stamp(lookup.get("nextCheckAt"))
+            mapping_lookup = {
+                "status": "FETCHING"
+                if running
+                else "RETRY"
+                if lookup["status"] == "RUNNING"
+                else lookup["status"],
+                "refreshAllowed": not pending
+                and not running
+                and (next_check is None or next_check <= now),
+                "nextCheckAt": (lease_until if running else next_check).isoformat()
+                if (lease_until if running else next_check)
+                else None,
+                "reasonCode": lookup.get("reasonCode"),
+            }
         if not targets:
             items.append(
                 {
@@ -124,6 +157,7 @@ def _present(codes, by_code, quotes, states, session, now):
                     "refreshStatus": "UNAVAILABLE",
                     "nextRefreshAt": None,
                     "reasonCodes": ["NO_MAPPING"],
+                    "mappingLookup": mapping_lookup,
                 }
             )
             continue
@@ -233,6 +267,7 @@ def _present(codes, by_code, quotes, states, session, now):
                 if session["refreshAllowed"]
                 else None,
                 "reasonCodes": list(dict.fromkeys(reasons)),
+                "mappingLookup": mapping_lookup,
             }
         )
     return {
@@ -249,15 +284,31 @@ async def read_references(pool, ctx, codes, now):
     return _source_gate(_present(codes, *(await _read(pool, ctx, codes, now)), now))
 
 
+async def request_reference_mappings(pool, ctx, codes, now):
+    """Queue public product metadata; source collection stays Worker-only."""
+    from backend.funds.reference_mapping_repository import enqueue
+
+    codes = _codes(codes)
+    async with tenant_transaction(pool, ctx.user_id, ctx.tenant_id) as conn:
+        if not await repository.consume_refresh_budget(conn, ctx.user_id, now):
+            raise RateLimitedError("参考对象检查较频繁，请稍后再试。")
+        await enqueue(conn, codes, now)
+    return await read_references(pool, ctx, codes, now)
+
+
 async def refresh_references(pool, ctx, codes, now, *, loader=None, now_provider=None):
     codes = _codes(codes)
     async with tenant_transaction(pool, ctx.user_id, ctx.tenant_id) as conn:
         if not await repository.consume_refresh_budget(conn, ctx.user_id, now):
             raise RateLimitedError("盘中参考刷新较频繁，请稍后再试。")
-    by_code, quotes, states, session = await _read(pool, ctx, codes, now)
+    by_code, quotes, states, session, mapping_states = await _read(
+        pool, ctx, codes, now
+    )
     targets = _targets(by_code)
     if not session["refreshAllowed"] or not targets or not _source_enabled():
-        return _source_gate(_present(codes, by_code, quotes, states, session, now))
+        return _source_gate(
+            _present(codes, by_code, quotes, states, session, mapping_states, now)
+        )
     async with tenant_transaction(pool, ctx.user_id, ctx.tenant_id) as conn:
         claimed = await repository.claim_refresh(conn, targets, now)
     if not claimed:

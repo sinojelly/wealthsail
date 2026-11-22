@@ -39,6 +39,18 @@ export interface IntradayReferenceItem {
   refreshStatus: "IDLE" | "IN_PROGRESS" | "COOLDOWN" | "UNAVAILABLE";
   nextRefreshAt: string | null;
   reasonCodes: string[];
+  mappingLookup?: {
+    status:
+      | "NOT_REQUESTED"
+      | "PENDING"
+      | "FETCHING"
+      | "READY"
+      | "NO_REFERENCE"
+      | "RETRY";
+    refreshAllowed: boolean;
+    nextCheckAt: string | null;
+    reasonCode: string | null;
+  };
 }
 
 export interface IntradayReferenceBatch {
@@ -83,6 +95,21 @@ export async function refreshIntradayReferences(
 ): Promise<IntradayReferenceBatch> {
   const envelope = await requestWithTimeout<IntradayReferenceBatch>(
     `${path}/refresh`,
+    {
+      method: "POST",
+      body: JSON.stringify({ fundCodes: normalizedCodes(codes) }),
+      signal,
+    },
+  );
+  return envelope.data;
+}
+
+export async function refreshIntradayMappings(
+  codes: readonly string[],
+  signal?: AbortSignal,
+): Promise<IntradayReferenceBatch> {
+  const envelope = await requestWithTimeout<IntradayReferenceBatch>(
+    `${path}/mappings/refresh`,
     {
       method: "POST",
       body: JSON.stringify({ fundCodes: normalizedCodes(codes) }),

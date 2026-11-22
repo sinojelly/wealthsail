@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import * as api from "../../../api/intraday-references";
 import { intradayBatch, intradayItem } from "../intraday-reference.test-data";
 import FundIntradayReference from "./FundIntradayReference";
@@ -6,6 +6,7 @@ import FundIntradayReference from "./FundIntradayReference";
 vi.mock("../../../api/intraday-references", () => ({
   getIntradayReferences: vi.fn(),
   refreshIntradayReferences: vi.fn(),
+  refreshIntradayMappings: vi.fn(),
 }));
 
 const get = vi.mocked(api.getIntradayReferences);
@@ -83,7 +84,7 @@ it("checks the server when the user requests a detail update and keeps the butto
   expect(await screen.findAllByText("+1.25%")).toHaveLength(2);
   fireEvent.click(screen.getByRole("button", { name: "检查更新" }));
   expect(await screen.findAllByText("-0.25%")).toHaveLength(2);
-  expect(get).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(get).toHaveBeenCalledTimes(2));
   expect(api.refreshIntradayReferences).not.toHaveBeenCalled();
 });
 
@@ -151,4 +152,91 @@ it("shows a mapped fund with a source pending acceptance as unavailable", async 
   );
   expect(await screen.findAllByText(/行情源待验收/)).toHaveLength(2);
   expect(screen.queryByText("0.00%")).toBeNull();
+});
+
+it.each([
+  ["PENDING", null, "正在获取参考对象"],
+  ["FETCHING", null, "正在获取参考对象"],
+  ["RETRY", "PROVIDER_UNAVAILABLE", "参考对象获取失败，稍后重试"],
+  ["NO_REFERENCE", "ACTIVE_FUND", "主动管理基金暂无可核验单一参考对象"],
+  ["NO_REFERENCE", "NO_EXACT_REFERENCE", "未找到可核验的单一参考对象"],
+] as const)(
+  "explains mapping lookup %s in both display modes",
+  async (status, reasonCode, text) => {
+    get.mockResolvedValue(
+      intradayBatch(
+        [
+          intradayItem(code, {
+            mapping: null,
+            reference: null,
+            mappingLookup: {
+              status,
+              reasonCode,
+              refreshAllowed: false,
+              nextCheckAt: null,
+            },
+          }),
+        ],
+        { marketSession: "NON_TRADING_DAY" },
+      ),
+    );
+    render(
+      <>
+        <FundIntradayReference code={code} />
+        <FundIntradayReference code={code} compact />
+      </>,
+    );
+    expect(await screen.findAllByText(text)).toHaveLength(2);
+    expect(screen.queryByText("0.00%")).toBeNull();
+  },
+);
+
+it("checks mapping permission from the server when an unmapped fund is checked manually", async () => {
+  const item = intradayItem(code, {
+    mapping: null,
+    reference: null,
+    mappingLookup: {
+      status: "RETRY",
+      refreshAllowed: false,
+      nextCheckAt: null,
+      reasonCode: "PROVIDER_UNAVAILABLE",
+    },
+  });
+  get.mockResolvedValue(
+    intradayBatch([item], { marketSession: "CALENDAR_UNKNOWN" }),
+  );
+  render(<FundIntradayReference code={code} />);
+  const button = await screen.findByRole("button", { name: "检查参考对象" });
+  fireEvent.click(button);
+  await screen.findByText("参考对象获取失败，稍后重试");
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(api.refreshIntradayMappings).not.toHaveBeenCalled();
+  expect(api.refreshIntradayReferences).not.toHaveBeenCalled();
+});
+
+it("shows the server's next mapping retry time without changing it to the page visit time", async () => {
+  const nextCheckAt = "2026-11-22T10:30:00+08:00";
+  get.mockResolvedValue(
+    intradayBatch([
+      intradayItem(code, {
+        mapping: null,
+        reference: null,
+        mappingLookup: {
+          status: "RETRY",
+          refreshAllowed: false,
+          nextCheckAt,
+          reasonCode: "PROVIDER_UNAVAILABLE",
+        },
+      }),
+    ]),
+  );
+  render(
+    <>
+      <FundIntradayReference code={code} />
+      <FundIntradayReference code={code} compact />
+    </>,
+  );
+  expect(await screen.findAllByText(/下次检查/)).toHaveLength(2);
+  for (const time of screen.getAllByText(/2026年11月22日 10:30/))
+    expect(time).toHaveAttribute("datetime", nextCheckAt);
 });

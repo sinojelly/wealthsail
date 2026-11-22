@@ -73,6 +73,10 @@ class Storage:
         self.slot_available = True
         self.slot_releases = []
         self.budget_calls = 0
+        self.mapping_states = {}
+
+    async def read_mapping_states(self, conn, codes):
+        return self.mapping_states
 
     async def read_targets(self, conn, codes, now):
         return {code: deepcopy(self.targets.get(code, [])) for code in codes}
@@ -406,3 +410,40 @@ async def test_full_shared_slots_bound_wait_and_never_start_provider(storage):
     assert not seen
     assert storage.completed == [(("SZSE", "159206"), "BUDGET_EXHAUSTED")]
     assert not storage.slot_releases
+
+
+@pytest.mark.asyncio
+async def test_missing_mapping_can_be_requested_on_weekend_with_quote_source_disabled(
+    storage, monkeypatch
+):
+    monkeypatch.setattr(service, "_source_enabled", lambda: False)
+    storage.trading_day = False
+    result = await service.read_references(object(), CTX, ["123456"], NOW)
+    assert result["items"][0]["mappingLookup"] == {
+        "status": "NOT_REQUESTED",
+        "refreshAllowed": True,
+        "nextCheckAt": None,
+        "reasonCode": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_lookup_in_progress_and_negative_cache_do_not_enqueue_on_each_view(
+    storage,
+):
+    storage.mapping_states["123456"] = {
+        "status": "RUNNING",
+        "nextCheckAt": NOW,
+        "leaseUntil": NOW + timedelta(seconds=20),
+        "reasonCode": None,
+    }
+    storage.mapping_states["654321"] = {
+        "status": "NO_REFERENCE",
+        "nextCheckAt": NOW + timedelta(days=7),
+        "reasonCode": "ACTIVE_FUND",
+    }
+    result = await service.read_references(object(), CTX, ["123456", "654321"], NOW)
+    first, second = [item["mappingLookup"] for item in result["items"]]
+    assert first["status"] == "FETCHING" and first["refreshAllowed"] is False
+    assert second["status"] == "NO_REFERENCE" and second["refreshAllowed"] is False
+    assert second["reasonCode"] == "ACTIVE_FUND"

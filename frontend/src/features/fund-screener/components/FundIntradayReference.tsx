@@ -68,10 +68,27 @@ export default function FundIntradayReference({
   code: string;
   compact?: boolean;
 }) {
-  const { item, marketSession, loading, failed, refresh } =
+  const { item, marketSession, loading, failed, mappingFailed, refresh } =
     useIntradayReference(code);
   const reference = item?.reference;
   const target = reference ?? item?.mapping;
+  const lookup = item?.mappingLookup;
+  const mappingPending =
+    lookup?.status === "PENDING" || lookup?.status === "FETCHING";
+  const mappingNote =
+    !target && lookup
+      ? failed || mappingFailed || lookup.status === "RETRY"
+        ? "参考对象获取失败，稍后重试"
+        : mappingPending
+          ? "正在获取参考对象"
+          : lookup.status === "NO_REFERENCE"
+            ? lookup.reasonCode === "ACTIVE_FUND"
+              ? "主动管理基金暂无可核验单一参考对象"
+              : "未找到可核验的单一参考对象"
+            : lookup.status === "NOT_REQUESTED"
+              ? "准备获取参考对象"
+              : undefined
+      : undefined;
   const session = marketSession
     ? (sessions.get(marketSession) ?? "交易时段待确认")
     : undefined;
@@ -85,7 +102,7 @@ export default function FundIntradayReference({
     reasons.includes("PROVIDER_TIMEOUT") ||
     reasons.includes("PROVIDER_UNAVAILABLE");
   const refreshNote =
-    failed || providerFailed
+    (failed || providerFailed) && !mappingNote
       ? reference
         ? "更新失败，保留上次行情"
         : "行情更新失败"
@@ -98,6 +115,9 @@ export default function FundIntradayReference({
     reasons.includes("ETF_UNAVAILABLE_INDEX_REFERENCE") &&
       "目标 ETF 行情不可用",
     sourcePending && "行情源待验收",
+    target &&
+      (mappingFailed || lookup?.status === "RETRY") &&
+      "参考对象更新失败，保留已知对象",
     refreshNote,
     item?.refreshStatus === "COOLDOWN" && "刷新冷却中",
   ]
@@ -137,11 +157,28 @@ export default function FundIntradayReference({
           <SourceLink uri={item.mapping.sourceUri}>映射来源</SourceLink>
         </small>
       )}
-      {!reference && !failed && !providerFailed && !sourcePending && (
+      {mappingNote && <small>{mappingNote}</small>}
+      {!target && lookup?.status === "RETRY" && lookup.nextCheckAt && (
         <small>
-          {loading ? "读取盘中参考…" : target ? "暂无参考行情" : "暂无参考对象"}
+          下次检查{" "}
+          <time dateTime={lookup.nextCheckAt}>
+            {timeLabel(lookup.nextCheckAt)}
+          </time>
         </small>
       )}
+      {!reference &&
+        !failed &&
+        !providerFailed &&
+        !sourcePending &&
+        !mappingNote && (
+          <small>
+            {loading
+              ? "读取盘中参考…"
+              : target
+                ? "暂无参考行情"
+                : "暂无参考对象"}
+          </small>
+        )}
       {status && <small>{status}</small>}
     </>
   );
@@ -152,18 +189,22 @@ export default function FundIntradayReference({
     <section className="op-intraday-card" aria-label="盘中参考">
       <div className="op-intraday-heading">
         <strong>盘中参考</strong>
-        {item?.mapping &&
-          !sourcePending &&
-          marketSession !== "CALENDAR_UNKNOWN" && (
+        {item &&
+          (item.mapping || lookup) &&
+          (!target ||
+            (!sourcePending && marketSession !== "CALENDAR_UNKNOWN")) && (
             <button
               type="button"
               className="op-intraday-refresh"
               onClick={refresh}
               disabled={
-                loading || failed || item.refreshStatus === "IN_PROGRESS"
+                loading ||
+                failed ||
+                item.refreshStatus === "IN_PROGRESS" ||
+                (!target && mappingPending)
               }
             >
-              {loading ? "检查中…" : "检查更新"}
+              {loading ? "检查中…" : target ? "检查更新" : "检查参考对象"}
             </button>
           )}
       </div>

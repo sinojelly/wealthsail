@@ -10,11 +10,13 @@ import {
 vi.mock("../../api/intraday-references", () => ({
   getIntradayReferences: vi.fn(),
   refreshIntradayReferences: vi.fn(),
+  refreshIntradayMappings: vi.fn(),
 }));
 
 const code = "024194";
 const get = vi.mocked(api.getIntradayReferences);
 const post = vi.mocked(api.refreshIntradayReferences);
+const map = vi.mocked(api.refreshIntradayMappings);
 
 function after(seconds: number) {
   return new Date(Date.now() + seconds * 1000).toISOString();
@@ -277,4 +279,227 @@ it("reads again after the error cooldown and resumes a newly permitted refresh w
   expect(post).toHaveBeenCalledTimes(2);
   expect(result.current.failed).toBe(false);
   expect(result.current.item?.reference?.changePct).toBe("1.25");
+});
+
+it.each(["NON_TRADING_DAY", "CALENDAR_UNKNOWN"])(
+  "requests an allowed missing reference mapping during %s without fetching quotes",
+  async (marketSession) => {
+    get.mockResolvedValueOnce(
+      intradayBatch(
+        [
+          intradayItem(code, {
+            mapping: null,
+            reference: null,
+            mappingLookup: {
+              status: "NOT_REQUESTED",
+              refreshAllowed: true,
+              nextCheckAt: null,
+              reasonCode: null,
+            },
+          }),
+        ],
+        { marketSession },
+      ),
+    );
+    map.mockResolvedValueOnce(
+      intradayBatch(
+        [
+          intradayItem(code, {
+            mapping: null,
+            reference: null,
+            mappingLookup: {
+              status: "PENDING",
+              refreshAllowed: false,
+              nextCheckAt: null,
+              reasonCode: null,
+            },
+          }),
+        ],
+        { marketSession },
+      ),
+    );
+    render(
+      <>
+        <Quote code={code} />
+        <Quote code={code} />
+      </>,
+    );
+    await tick();
+    expect(map).toHaveBeenCalledExactlyOnceWith(
+      [code],
+      expect.any(AbortSignal),
+    );
+    expect(post).not.toHaveBeenCalled();
+  },
+);
+
+it("polls a queued mapping for ten seconds then returns to minute checks without enqueueing it again", async () => {
+  const nextCheckAt = after(30);
+  const pending = () =>
+    intradayBatch(
+      [
+        intradayItem(code, {
+          mapping: null,
+          reference: null,
+          mappingLookup: {
+            status: "FETCHING",
+            refreshAllowed: false,
+            nextCheckAt,
+            reasonCode: null,
+          },
+        }),
+      ],
+      {
+        marketSession: "NON_TRADING_DAY",
+        serverNow: after(0),
+        nextSessionAt: after(3600),
+      },
+    );
+  get.mockImplementation(async () => pending());
+  renderHook(() => useIntradayReference(code));
+  await tick(10_000);
+  expect(get).toHaveBeenCalledTimes(6);
+  await tick(59_999);
+  expect(get).toHaveBeenCalledTimes(6);
+  await tick(1);
+  expect(get).toHaveBeenCalledTimes(7);
+  expect(map).not.toHaveBeenCalled();
+  expect(post).not.toHaveBeenCalled();
+});
+
+it("does not infer permission to discover an absent mapping from legacy responses", async () => {
+  get.mockResolvedValueOnce(
+    intradayBatch([intradayItem(code, { mapping: null, reference: null })]),
+  );
+  renderHook(() => useIntradayReference(code));
+  await tick();
+  expect(map).not.toHaveBeenCalled();
+});
+
+it("keeps an existing mapped quote on its ordinary refresh cadence while its metadata lookup is pending", async () => {
+  const nextRefreshAt = after(3);
+  get.mockImplementation(async () =>
+    intradayBatch(
+      [
+        intradayItem(code, {
+          refreshAllowed: true,
+          nextRefreshAt,
+          mappingLookup: {
+            status: "PENDING",
+            refreshAllowed: false,
+            nextCheckAt: null,
+            reasonCode: null,
+          },
+        }),
+      ],
+      { serverNow: after(0) },
+    ),
+  );
+  renderHook(() => useIntradayReference(code));
+  await tick(3_000);
+  expect(post).toHaveBeenCalledExactlyOnceWith([code], expect.any(AbortSignal));
+  expect(map).not.toHaveBeenCalled();
+});
+
+it("does not immediately enqueue mapping twice when a response still carries the prior permission", async () => {
+  const unmapped = (refreshAllowed: boolean) =>
+    intradayBatch(
+      [
+        intradayItem(code, {
+          mapping: null,
+          reference: null,
+          mappingLookup: {
+            status: refreshAllowed ? "NOT_REQUESTED" : "PENDING",
+            refreshAllowed,
+            nextCheckAt: null,
+            reasonCode: null,
+          },
+        }),
+      ],
+      { marketSession: "NON_TRADING_DAY", serverNow: after(0) },
+    );
+  get.mockImplementation(async () => unmapped(true));
+  map.mockResolvedValueOnce(unmapped(true));
+  map.mockImplementation(async () => unmapped(false));
+  renderHook(() => useIntradayReference(code));
+  await tick();
+  expect(map).toHaveBeenCalledTimes(1);
+});
+
+it("rechecks mapping retry permission at the server's next check time", async () => {
+  const nextCheckAt = after(4);
+  get.mockResolvedValueOnce(
+    intradayBatch(
+      [
+        intradayItem(code, {
+          mapping: null,
+          reference: null,
+          mappingLookup: {
+            status: "RETRY",
+            refreshAllowed: false,
+            nextCheckAt,
+            reasonCode: "PROVIDER_UNAVAILABLE",
+          },
+        }),
+      ],
+      { marketSession: "NON_TRADING_DAY" },
+    ),
+  );
+  get.mockImplementationOnce(async () =>
+    intradayBatch(
+      [
+        intradayItem(code, {
+          mapping: null,
+          reference: null,
+          mappingLookup: {
+            status: "RETRY",
+            refreshAllowed: true,
+            nextCheckAt,
+            reasonCode: "PROVIDER_UNAVAILABLE",
+          },
+        }),
+      ],
+      { marketSession: "NON_TRADING_DAY", serverNow: after(0) },
+    ),
+  );
+  map.mockImplementationOnce(async () =>
+    intradayBatch([intradayItem(code)], {
+      marketSession: "NON_TRADING_DAY",
+      serverNow: after(0),
+    }),
+  );
+  renderHook(() => useIntradayReference(code));
+  await tick(3_999);
+  expect(map).not.toHaveBeenCalled();
+  await tick(1);
+  expect(get).toHaveBeenCalledTimes(2);
+  expect(map).toHaveBeenCalledTimes(1);
+});
+
+it("keeps an existing quote eligible when only the mapping enqueue endpoint fails", async () => {
+  const nextRefreshAt = after(5);
+  get.mockImplementation(async () =>
+    intradayBatch(
+      [
+        intradayItem(code, {
+          refreshAllowed: true,
+          nextRefreshAt,
+          mappingLookup: {
+            status: "READY",
+            refreshAllowed: true,
+            nextCheckAt: null,
+            reasonCode: null,
+          },
+        }),
+      ],
+      { serverNow: after(0) },
+    ),
+  );
+  map.mockRejectedValueOnce(new Error("mapping endpoint unavailable"));
+  const { result } = renderHook(() => useIntradayReference(code));
+  await tick(1);
+  expect(result.current.item?.reference?.changePct).toBe("1.25");
+  await tick(4_999);
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(map).toHaveBeenCalledTimes(1);
 });

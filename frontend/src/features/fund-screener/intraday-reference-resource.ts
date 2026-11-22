@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import {
   getIntradayReferences,
   refreshIntradayReferences,
+  refreshIntradayMappings,
   type IntradayReferenceBatch,
   type IntradayReferenceItem,
 } from "../../api/intraday-references";
@@ -11,11 +12,12 @@ interface Snapshot {
   marketSession?: string;
   loading: boolean;
   failed: boolean;
+  mappingFailed: boolean;
 }
 
 interface Work {
   at: number;
-  method: "GET" | "POST";
+  method: "GET" | "POST" | "MAP";
 }
 
 interface Resource {
@@ -28,10 +30,15 @@ interface Resource {
   cooldownUntil: number;
   progressUntil?: number;
   resumeAfter: number;
+  mappingResumeAt: number;
 }
 
-const idle: Snapshot = { loading: false, failed: false };
-const initial: Snapshot = { loading: true, failed: false };
+const idle: Snapshot = { loading: false, failed: false, mappingFailed: false };
+const initial: Snapshot = {
+  loading: true,
+  failed: false,
+  mappingFailed: false,
+};
 const resources = new Map<string, Resource>();
 let timer: ReturnType<typeof setTimeout> | undefined;
 let scheduled = false;
@@ -67,16 +74,24 @@ function runDueWork() {
   const now = Date.now();
   const reads: Resource[] = [];
   const writes: Resource[] = [];
+  const mappings: Resource[] = [];
   let nextAt = Infinity;
   for (const resource of resources.values()) {
     const work = resource.next;
     if (!resource.listeners.size || resource.request || !work) continue;
     if (work.at > now) nextAt = Math.min(nextAt, work.at);
-    else (work.method === "GET" ? reads : writes).push(resource);
+    else
+      (work.method === "GET"
+        ? reads
+        : work.method === "MAP"
+          ? mappings
+          : writes
+      ).push(resource);
   }
   for (const [method, group] of [
     ["GET", reads],
     ["POST", writes],
+    ["MAP", mappings],
   ] as const)
     for (let i = 0; i < group.length; i += maxBatchSize)
       void fetchBatch(group.slice(i, i + maxBatchSize), method);
@@ -110,16 +125,21 @@ function update(
   resource.resumeAfter =
     now +
     (calendarUnknown && nextSession == null ? checkInterval : focusWindow);
-  const inProgress = item.refreshStatus === "IN_PROGRESS";
+  const mappingPending =
+    item.mappingLookup?.status === "PENDING" ||
+    item.mappingLookup?.status === "FETCHING";
+  const inProgress = item.refreshStatus === "IN_PROGRESS" || mappingPending;
   resource.progressUntil = inProgress
     ? (resource.progressUntil ?? now + progressWindow)
     : undefined;
-  let next: Work = { at: nextSession ?? now + checkInterval, method: "GET" };
-  if (inProgress) {
-    const pollAt = now + pollInterval;
-    if (pollAt <= (resource.progressUntil ?? 0) && pollAt < next.at)
-      next = { at: pollAt, method: "GET" };
-  } else if (
+  let next: Work = {
+    at: mappingPending
+      ? Math.min(nextSession ?? Infinity, now + checkInterval)
+      : (nextSession ?? now + checkInterval),
+    method: "GET",
+  };
+  if (
+    item.refreshStatus !== "IN_PROGRESS" &&
     !calendarUnknown &&
     item.refreshAllowed &&
     (!item.nextRefreshAt || nextRefresh != null)
@@ -137,19 +157,49 @@ function update(
   ) {
     next = { at: nextRefresh, method: "GET" };
   }
+  if (item.mappingLookup?.refreshAllowed) {
+    const mappingAt = Math.max(now, resource.mappingResumeAt);
+    if (mappingAt < next.at) next = { at: mappingAt, method: "MAP" };
+  } else if (!mappingPending) {
+    const mappingCheck = localTime(
+      item.mappingLookup?.nextCheckAt ?? null,
+      batch,
+      now,
+    );
+    if (mappingCheck != null && mappingCheck > now && mappingCheck < next.at)
+      next = { at: mappingCheck, method: "GET" };
+  }
+  if (inProgress) {
+    const pollAt = now + pollInterval;
+    if (pollAt <= (resource.progressUntil ?? 0) && pollAt < next.at)
+      next = { at: pollAt, method: "GET" };
+  }
   resource.next = next;
   publish(resource, {
     item,
     marketSession: batch.marketSession,
     loading: false,
     failed: false,
+    mappingFailed:
+      method === "GET" && item.mappingLookup?.refreshAllowed
+        ? resource.snapshot.mappingFailed
+        : false,
   });
 }
 
-function markFailed(resource: Resource) {
+function markFailed(resource: Resource, method: Work["method"]) {
+  if (method === "MAP" && resource.snapshot.item?.mapping) {
+    resource.next = { at: Date.now() + pollInterval, method: "GET" };
+    publish(resource, { loading: false, mappingFailed: true });
+    return;
+  }
   resource.cooldownUntil = Date.now() + checkInterval;
   resource.next = { at: resource.cooldownUntil, method: "GET" };
-  publish(resource, { loading: false, failed: true });
+  publish(resource, {
+    loading: false,
+    failed: true,
+    mappingFailed: method === "MAP",
+  });
 }
 
 async function fetchBatch(group: Resource[], method: Work["method"]) {
@@ -157,12 +207,17 @@ async function fetchBatch(group: Resource[], method: Work["method"]) {
   for (const resource of group) {
     resource.next = undefined;
     resource.request = controller;
+    if (method === "MAP") resource.mappingResumeAt = Date.now() + checkInterval;
     resource.resumeAfter = Date.now() + focusWindow;
     if (!resource.snapshot.loading) publish(resource, { loading: true });
   }
   try {
     const fetcher =
-      method === "GET" ? getIntradayReferences : refreshIntradayReferences;
+      method === "GET"
+        ? getIntradayReferences
+        : method === "MAP"
+          ? refreshIntradayMappings
+          : refreshIntradayReferences;
     const batch = await fetcher(
       group.map((resource) => resource.code),
       controller.signal,
@@ -173,12 +228,12 @@ async function fetchBatch(group: Resource[], method: Work["method"]) {
       if (!resource.listeners.size) continue;
       const item = items.get(resource.code);
       if (item) update(resource, item, batch, method);
-      else markFailed(resource);
+      else markFailed(resource, method);
     }
   } catch {
     if (!controller.signal.aborted)
       for (const resource of group)
-        if (resource.listeners.size) markFailed(resource);
+        if (resource.listeners.size) markFailed(resource, method);
   } finally {
     for (const resource of group) resource.request = undefined;
     schedule();
@@ -188,7 +243,8 @@ async function fetchBatch(group: Resource[], method: Work["method"]) {
 function requestRead(resource: Resource, manual = false) {
   const now = Date.now();
   const calendarUnknown =
-    resource.snapshot.marketSession === "CALENDAR_UNKNOWN";
+    resource.snapshot.marketSession === "CALENDAR_UNKNOWN" &&
+    !resource.snapshot.item?.mappingLookup;
   if (
     resource.request ||
     resource.cooldownUntil > now ||
@@ -222,6 +278,7 @@ function subscribe(code: string, listener: () => void) {
       cooldownUntil: 0,
       wakeAt: Infinity,
       resumeAfter: 0,
+      mappingResumeAt: 0,
     };
     resources.set(code, resource);
   }

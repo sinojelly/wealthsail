@@ -96,6 +96,7 @@ it("subscribes the current quick row and plan detail but sends zero intraday req
     .spyOn(intraday, "getIntradayReferences")
     .mockResolvedValue(intradayBatch([intradayItem("023122")]));
   const post = vi.spyOn(intraday, "refreshIntradayReferences");
+  const mappingPost = vi.spyOn(intraday, "refreshIntradayMappings");
   try {
     const data = context();
     data.dailyResearch!.report!.discoveryActionableZones = [plan("023122")];
@@ -128,10 +129,64 @@ it("subscribes the current quick row and plan detail but sends zero intraday req
     await act(async () => {});
     expect(get).not.toHaveBeenCalled();
     expect(post).not.toHaveBeenCalled();
+    expect(mappingPost).not.toHaveBeenCalled();
     historical.unmount();
   } finally {
     get.mockRestore();
     post.mockRestore();
+    mappingPost.mockRestore();
+  }
+});
+
+it("automatically resolves one missing reference for both current quick row and detail even with an unknown exchange calendar", async () => {
+  const lookup = {
+    status: "NOT_REQUESTED" as const,
+    refreshAllowed: true,
+    nextCheckAt: null,
+    reasonCode: null,
+  };
+  const get = vi.spyOn(intraday, "getIntradayReferences").mockResolvedValue(
+    intradayBatch(
+      [
+        intradayItem("011035", {
+          mapping: null,
+          reference: null,
+          mappingLookup: lookup,
+        }),
+      ],
+      { marketSession: "CALENDAR_UNKNOWN" },
+    ),
+  );
+  const map = vi.spyOn(intraday, "refreshIntradayMappings").mockResolvedValue(
+    intradayBatch(
+      [
+        intradayItem("011035", {
+          reference: null,
+          mappingLookup: { ...lookup, status: "READY", refreshAllowed: false },
+        }),
+      ],
+      { marketSession: "CALENDAR_UNKNOWN" },
+    ),
+  );
+  const quote = vi.spyOn(intraday, "refreshIntradayReferences");
+  try {
+    const data = context();
+    data.dailyResearch!.report!.discoveryActionableZones = [plan("011035")];
+    const view = renderWithSession(
+      <TodayFocus data={data} onViewEvidence={() => {}} />,
+    );
+    expect(await screen.findAllByText(/医疗ETF SSE 512170/)).toHaveLength(2);
+    expect(get).toHaveBeenCalledTimes(1);
+    expect(map).toHaveBeenCalledExactlyOnceWith(
+      ["011035"],
+      expect.any(AbortSignal),
+    );
+    expect(quote).not.toHaveBeenCalled();
+    view.unmount();
+  } finally {
+    get.mockRestore();
+    map.mockRestore();
+    quote.mockRestore();
   }
 });
 

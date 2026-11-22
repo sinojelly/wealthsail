@@ -126,6 +126,12 @@ async def read_calendar(conn, now):
     return row["trading_day"], row["next_trading_date"]
 
 
+async def read_mapping_states(conn, codes):
+    from backend.funds.reference_mapping_repository import read_states
+
+    return await read_states(conn, codes)
+
+
 async def read_quotes(conn, targets):
     if not targets:
         return {}

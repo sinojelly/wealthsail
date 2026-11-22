@@ -298,6 +298,11 @@ async def main() -> None:
     opportunity_monitor_task = asyncio.create_task(
         _opportunity_monitor_loop(pool), name="wealthsail-opportunity-monitor"
     )
+    from backend.jobs.reference_mapping import run_reference_mapping_worker
+
+    reference_mapping_task = asyncio.create_task(
+        run_reference_mapping_worker(pool), name="wealthsail-fund-reference-mapping"
+    )
 
     stop_event = asyncio.Event()
     from backend.jobs.alpha_runtime import run_alpha_runtime
@@ -326,6 +331,7 @@ async def main() -> None:
         macro_evidence_task.cancel()
         opportunity_market_task.cancel()
         opportunity_monitor_task.cancel()
+        reference_mapping_task.cancel()
         recovery_task.cancel()
         alpha_task.cancel()
         await scheduler.stop()
@@ -336,6 +342,7 @@ async def main() -> None:
             macro_evidence_task,
             opportunity_market_task,
             opportunity_monitor_task,
+            reference_mapping_task,
             recovery_task,
             alpha_task,
         ):

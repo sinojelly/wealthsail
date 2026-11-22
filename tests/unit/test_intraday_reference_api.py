@@ -114,3 +114,25 @@ def test_refresh_reports_an_existing_shared_fetch_as_accepted(monkeypatch):
     )
     assert response.status_code == 202
     assert response.json()["data"]["items"][0]["refreshStatus"] == "IN_PROGRESS"
+
+
+def test_viewer_can_enqueue_reference_lookup_independently_of_quote_collection(
+    monkeypatch,
+):
+    from backend.funds import intraday_reference
+
+    async def enqueue(pool, ctx, codes, now):
+        assert ctx.tenant_role == "VIEWER" and codes == ["011035"]
+        return {
+            "items": [{"fundCode": "011035", "mappingLookup": {"status": "PENDING"}}]
+        }
+
+    monkeypatch.setattr(
+        intraday_reference, "request_reference_mappings", enqueue, raising=False
+    )
+    response = client().post(
+        "/api/v1/funds/intraday-references/mappings/refresh",
+        json={"fundCodes": ["011035"]},
+    )
+    assert response.status_code == 202
+    assert response.json()["data"]["items"][0]["mappingLookup"]["status"] == "PENDING"

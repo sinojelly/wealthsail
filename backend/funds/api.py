@@ -44,6 +44,21 @@ async def intraday_references(
     return ok(data, request_id=request_id, as_of=now_shanghai())
 
 
+@router.post(
+    "/intraday-references/mappings/refresh", status_code=status.HTTP_202_ACCEPTED
+)
+async def refresh_reference_mappings(
+    body: IntradayReferenceRefreshRequest,
+    pool: Pool = Depends(get_pool),
+    ctx: TenantContext = Depends(get_tenant_context),
+    request_id: str = Depends(get_request_id),
+) -> dict:
+    from backend.funds.intraday_reference import request_reference_mappings
+
+    data = await request_reference_mappings(pool, ctx, body.fund_codes, now_shanghai())
+    return ok(data, request_id=request_id, as_of=now_shanghai())
+
+
 @router.post("/intraday-references/refresh")
 async def refresh_intraday_references(
     body: IntradayReferenceRefreshRequest,
