@@ -276,6 +276,12 @@ export interface OpportunityQuery extends OpportunityScope {
   months: number;
 }
 export interface OpportunitySeries {
+  collection?: {
+    state: string;
+    attemptedAt: string | null;
+    nextRetryAt: string | null;
+    reason: string | null;
+  };
   code: string;
   label: string;
   frequency: "DAILY" | "MONTHLY" | "YTD";

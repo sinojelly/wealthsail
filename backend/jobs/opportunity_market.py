@@ -12,6 +12,7 @@ from backend.common.database import system_connection
 from backend.dependencies import now_shanghai
 from backend.investment.subscription_status import normalize_subscription_status
 from backend.macro import market_repository as repository
+from backend.jobs.china_turnover import sync_turnover_reference
 
 logger = logging.getLogger("wealthsail.opportunity_market")
 _JOB = "OPPORTUNITY_MARKET_EVIDENCE"
@@ -617,6 +618,12 @@ async def run_opportunity_market_service(
     now_provider, wait = now_provider or now_shanghai, wait or _wait
     stop_event = stop_event or asyncio.Event()
     while not stop_event.is_set():
+        # This source is independent of report switches and of the macro
+        # bundle's daily completion marker; startup also attempts catch-up.
+        try:
+            await sync_turnover_reference(pool, now_provider(), now_provider=now_provider)
+        except Exception as exc:
+            logger.warning("turnover_tick_failed error_class=%s", type(exc).__name__)
         try:
             await sync_opportunity_market(
                 pool, now_provider(), force=False, now_provider=now_provider

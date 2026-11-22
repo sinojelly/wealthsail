@@ -22,7 +22,10 @@ NOW = datetime.fromisoformat("2026-11-13T18:00:00+08:00")
 
 def test_dashboard_prices_provide_an_exact_trading_day_fund_benchmark():
     from backend.indicators.actionable_zones import _relative_strength
-    from backend.macro.china_market_dashboard import csi300_fallback, csi300_series_benchmark
+    from backend.macro.china_market_dashboard import (
+        csi300_fallback,
+        csi300_series_benchmark,
+    )
 
     days = [NOW.date() - timedelta(days=i) for i in reversed(range(90))]
     points = [
@@ -40,11 +43,17 @@ def test_dashboard_prices_provide_an_exact_trading_day_fund_benchmark():
     benchmark = csi300_series_benchmark([series], NOW)
     assert benchmark["state"] == "READY"
     assert benchmark["asOf"] == NOW.date().isoformat()
-    nav = [{"date": row["date"], "close": 1 + index / 100} for index, row in enumerate(points)]
+    nav = [
+        {"date": row["date"], "close": 1 + index / 100}
+        for index, row in enumerate(points)
+    ]
     measured = _relative_strength(nav, benchmark["points"])
     assert measured["state"] == "READY"
     assert measured["excessReturn20d"] > 0
-    assert _relative_strength(nav[:-5] + nav[-4:], benchmark["points"])["excessReturn20d"] is None
+    assert (
+        _relative_strength(nav[:-5] + nav[-4:], benchmark["points"])["excessReturn20d"]
+        is None
+    )
 
     series["history"][-1]["availableAt"] = (NOW + timedelta(seconds=1)).isoformat()
     assert csi300_series_benchmark([series], NOW)["state"] == "UNAVAILABLE"
@@ -66,7 +75,8 @@ async def test_permission_failure_rolls_back_only_the_optional_read():
             raise
 
     conn.transaction = transaction
-    conn.fetch.side_effect = [InsufficientPrivilegeError(), []]
+    conn.fetch.side_effect = [InsufficientPrivilegeError(), [], []]
+    conn.fetchrow.return_value = None
     rates = {"code": "US_T10_REAL", "value": 2}
     rows = await add_live_dashboard_series(conn, [rates], NOW)
     assert rows[0] == rates
@@ -142,6 +152,7 @@ def test_turnover_requires_post_close_distinct_symbols_and_three_exchange_covera
 @pytest.mark.asyncio
 async def test_dashboard_turnover_projects_proven_close_snapshots_as_owners_units():
     conn = AsyncMock()
+    conn.fetchrow.return_value = None
     conn.fetch.return_value = [
         {
             "trade_date": NOW.date(),
@@ -153,10 +164,55 @@ async def test_dashboard_turnover_projects_proven_close_snapshots_as_owners_unit
     item = await read_turnover(conn, NOW)
     assert item["value"] == Decimal("18954.21")
     assert item["unit"] == "亿元"
-    query, method, _, _, close = conn.fetch.await_args.args
+    query, method, _, _, close = conn.fetch.await_args_list[0].args
     assert method == TURNOVER_METHOD
     assert close == TURNOVER_CLOSE
     assert "day.is_trading_day" in query
+
+
+@pytest.mark.asyncio
+async def test_newer_dated_turnover_reference_stays_separate_from_confirmed_series():
+    from backend.integrations.china_turnover import METHOD, URI
+
+    conn = AsyncMock()
+    conn.fetch.side_effect = [
+        [],
+        [
+            {
+                "reference_date": NOW.date(),
+                "value": Decimal("12345.67"),
+                "retrieved_at": NOW,
+                "source_uri": URI,
+                "source_name": "东方财富收盘参考",
+                "metadata": {
+                    "scope": "SSE_SZSE_BSE_A_SHARES",
+                    "closeConfirmed": False,
+                    "sourceAsOf": NOW.replace(hour=15, minute=0).isoformat(),
+                },
+            }
+        ],
+    ]
+    conn.fetchrow.return_value = None
+    result = await read_turnover(conn, NOW)
+    assert result["value"] == Decimal("12345.67")
+    assert result["methodVersion"] == METHOD
+    assert "收盘参考" in result["label"]
+    assert len(result["history"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_no_turnover_data_reports_last_attempt_and_automatic_retry():
+    conn = AsyncMock()
+    conn.fetch.return_value = []
+    conn.fetchrow.return_value = {
+        "recorded_at": NOW,
+        "result": {"status": "UNAVAILABLE", "reason": "HTTPStatusError"},
+        "phase": "FINISHED",
+    }
+    result = await read_turnover(conn, NOW)
+    assert result["value"] is None
+    assert result["collection"]["state"] == "UNAVAILABLE"
+    assert result["collection"]["nextRetryAt"] == (NOW + timedelta(hours=1)).isoformat()
 
 
 def test_official_csi300_snapshot_requires_the_known_source_and_complete_dates():

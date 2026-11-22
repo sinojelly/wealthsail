@@ -235,12 +235,40 @@ export function TurnoverTrend({
   rows?: OpportunitySeries[];
   cutoff?: string | null;
 }) {
+  const series = rows?.find((row) => row.code === "CN_A_TURNOVER");
+  const attempt = series?.collection;
+  const visibleAttempt =
+    !cutoff ||
+    (attempt?.attemptedAt &&
+      Date.parse(attempt.attemptedAt) <= Date.parse(cutoff));
+  const reference =
+    series?.methodVersion === "turnover/eastmoney-sh-sz-bj-close-reference-v1";
   return (
-    <DailyReading
-      series={rows?.find((row) => row.code === "CN_A_TURNOVER")}
-      label="沪深京 A 股成交额"
-      cutoff={cutoff}
-      color="#8e546f"
-    />
+    <>
+      <DailyReading
+        series={series}
+        label={series?.label ?? "沪深京 A 股成交额"}
+        cutoff={cutoff}
+        color="#8e546f"
+      />
+      {reference && (
+        <p className="op-cycle-missing">
+          源时间语义待核对，尚非交易所正式收盘统计。
+        </p>
+      )}
+      {visibleAttempt && attempt?.state === "UNAVAILABLE" && (
+        <p className="op-cycle-missing">
+          最近采集失败，后台将自动重试；保留已有读数，未取得合格同日数据时留空。
+        </p>
+      )}
+      {visibleAttempt && attempt?.state === "IN_PROGRESS" && (
+        <p className="op-cycle-missing">正在获取成交额参考。</p>
+      )}
+      {visibleAttempt && attempt?.state === "NOT_ATTEMPTED" && (
+        <p className="op-cycle-missing">
+          尚未采集到合格成交额，后台会独立获取。
+        </p>
+      )}
+    </>
   );
 }

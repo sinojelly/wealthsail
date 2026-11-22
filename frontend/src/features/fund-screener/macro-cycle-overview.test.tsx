@@ -432,6 +432,38 @@ it("shows true daily index closes and leaves missing three-exchange turnover cle
   );
 });
 
+it("distinguishes unconfirmed turnover references and collection retries", () => {
+  const data = context();
+  data.series = [
+    {
+      code: "CN_A_TURNOVER",
+      label: "沪深京 A 股成交额（收盘参考）",
+      unit: "亿元",
+      state: "READY",
+      sourceName: "东方财富收盘参考",
+      sourceUri: "https://quote.eastmoney.com/center/gridlist.html#hs_a_board",
+      methodVersion: "turnover/eastmoney-sh-sz-bj-close-reference-v1",
+      collection: {
+        state: "UNAVAILABLE",
+        attemptedAt: "2026-11-13T18:00:00+08:00",
+        nextRetryAt: "2026-11-13T19:00:00+08:00",
+        reason: "HTTPStatusError",
+      },
+      history: [{ date: "2026-11-13", value: 12345.67, state: "OBSERVED" }],
+    },
+  ] as OpportunityContext["series"];
+  render(<MacroCycleOverview data={data} />);
+  const turnover = screen.getByRole("region", { name: "A股成交额" });
+  expect(turnover).toHaveTextContent(
+    "沪深京 A 股成交额（收盘参考） 12,345.67 亿元",
+  );
+  expect(turnover).toHaveTextContent(
+    "源时间语义待核对，尚非交易所正式收盘统计",
+  );
+  expect(turnover).toHaveTextContent("最近采集失败，后台将自动重试");
+  expect(turnover).toHaveTextContent("仅有最近读数，走势待补齐");
+});
+
 it("labels legacy prose and industry evidence without fabricating a structured rate cycle", () => {
   const data = context();
   delete data.dailyResearch!.report!.cycleInsights;

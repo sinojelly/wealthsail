@@ -68,24 +68,33 @@ def csi300_series_benchmark(series, now):
             or point.get("sourceUri") != source
             or point.get("definitionVersion") != "PRICE_CLOSE"
             or point.get("unit") != "点"
-            or day is None or day > closed_day or day.weekday() >= 5
-            or not retrieved or not available or max(retrieved, available) > stamp
-            or published_at is not None and (not published or published > stamp)
-            or price is None or price <= 0
+            or day is None
+            or day > closed_day
+            or day.weekday() >= 5
+            or not retrieved
+            or not available
+            or max(retrieved, available) > stamp
+            or published_at is not None
+            and (not published or published > stamp)
+            or price is None
+            or price <= 0
         ):
             continue
         points.append({"date": day.isoformat(), "close": str(price)})
     if not points or points[-1]["date"] != row.get("asOf"):
         return relative_strength_benchmark(None, now)
-    return relative_strength_benchmark({
-        "dataQuality": "READY",
-        "asOf": row["asOf"],
-        "source": source,
-        "retrievedAt": row.get("retrievedAt"),
-        "availableAt": row.get("availableAt"),
-        "publishedAt": row.get("publishedAt"),
-        "points": points,
-    }, now)
+    return relative_strength_benchmark(
+        {
+            "dataQuality": "READY",
+            "asOf": row["asOf"],
+            "source": source,
+            "retrievedAt": row.get("retrievedAt"),
+            "availableAt": row.get("availableAt"),
+            "publishedAt": row.get("publishedAt"),
+            "points": points,
+        },
+        now,
+    )
 
 
 def newest_csi300_benchmark(saved, current):
@@ -101,7 +110,9 @@ def newest_csi300_benchmark(saved, current):
     saved_day, current_day = _day(saved.get("asOf")), _day(current.get("asOf"))
     if saved_day is None or current_day and current_day > saved_day:
         return current
-    if current_day == saved_day and len(current.get("points", [])) > len(saved.get("points", [])):
+    if current_day == saved_day and len(current.get("points", [])) > len(
+        saved.get("points", [])
+    ):
         return current
     return saved
 
@@ -191,15 +202,102 @@ async def read_turnover(conn, now):
                     "unit": "亿元",
                 }
             )
-    return dashboard_series(
-        "CN_A_TURNOVER",
-        "沪深京 A 股成交额",
-        "亿元",
-        points,
-        "东方财富沪深京 A 股已观测成交额",
+    from backend.integrations.china_turnover import METHOD as REFERENCE_METHOD, URI
+
+    reference_rows = await conn.fetch(
+        """SELECT DISTINCT ON(o.reference_date) o.*
+           FROM market.opportunity_series_observations o
+           JOIN reference.trading_calendars d ON d.market='SSE'
+             AND d.calendar_date=o.reference_date AND d.is_trading_day
+           WHERE o.code='CN_A_TURNOVER' AND o.method_version=$1 AND o.source_uri=$2
+             AND o.retrieved_at<=$3 AND o.available_at<=$3
+             AND o.reference_date>=($3::timestamptz AT TIME ZONE 'Asia/Shanghai')::date-740
+           ORDER BY o.reference_date,o.revision DESC,o.retrieved_at DESC""",
+        REFERENCE_METHOD,
+        URI,
         now,
-        method=TURNOVER_METHOD,
     )
+    reference_points = []
+    for row in reference_rows:
+        raw = row.get("metadata", {})
+        try:
+            meta = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            continue
+        day, amount, retrieved = (
+            _day(row.get("reference_date")),
+            _number(row.get("value")),
+            _stamp(row.get("retrieved_at")),
+        )
+        source = _stamp(meta.get("sourceAsOf")) if isinstance(meta, dict) else None
+        if (
+            day is None
+            or amount is None
+            or amount <= 0
+            or not retrieved
+            or not source
+            or source.date() != day
+            or not source <= retrieved <= now
+            or row.get("source_uri") != URI
+            or meta.get("scope") != "SSE_SZSE_BSE_A_SHARES"
+            or meta.get("closeConfirmed") is not False
+        ):
+            continue
+        reference_points.append(
+            {
+                "date": day.isoformat(),
+                "value": amount,
+                "state": "OBSERVED",
+                "sourceUri": URI,
+                "sourceName": row["source_name"],
+                "retrievedAt": retrieved.isoformat(),
+                "availableAt": retrieved.isoformat(),
+                "definitionVersion": REFERENCE_METHOD,
+                "unit": "亿元",
+            }
+        )
+    reference = reference_points and (
+        not points or reference_points[-1]["date"] > points[-1]["date"]
+    )
+    selected = reference_points if reference else points
+    result = dashboard_series(
+        "CN_A_TURNOVER",
+        "沪深京 A 股成交额（收盘参考）" if reference else "沪深京 A 股成交额",
+        "亿元",
+        selected,
+        "东方财富沪深京 A 股全量快照（收盘参考）"
+        if reference
+        else "东方财富沪深京 A 股已观测成交额",
+        now,
+        method=REFERENCE_METHOD if reference else TURNOVER_METHOD,
+    )
+    attempt = await conn.fetchrow(
+        """SELECT phase,result,recorded_at FROM market.macro_evidence_attempts
+           WHERE job_key='CHINA_A_TURNOVER_REFERENCE' AND recorded_at<=$1
+           ORDER BY recorded_at DESC,CASE WHEN phase='FINISHED' THEN 1 ELSE 0 END DESC,id DESC LIMIT 1""",
+        now,
+    )
+    status, stamp, reason = "NOT_ATTEMPTED", None, None
+    if attempt is not None:
+        raw = attempt.get("result")
+        try:
+            details = json.loads(raw) if isinstance(raw, str) else raw
+        except ValueError:
+            details = None
+        if isinstance(details, dict):
+            status = details.get(
+                "status",
+                "IN_PROGRESS" if attempt.get("phase") == "CLAIMED" else "UNAVAILABLE",
+            )
+            stamp = _stamp(attempt.get("recorded_at"))
+            reason = details.get("reason")
+    result["collection"] = {
+        "state": status,
+        "attemptedAt": stamp.isoformat() if stamp else None,
+        "nextRetryAt": (stamp + timedelta(hours=1)).isoformat() if stamp else None,
+        "reason": reason,
+    }
+    return result
 
 
 def csi300_fallback(result, now):
