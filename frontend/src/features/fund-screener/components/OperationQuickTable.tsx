@@ -3,11 +3,13 @@ import type { ActionableZoneResult } from "../../../api/investment";
 import { fundDisplayName, planPrice } from "../plan-display";
 import { fundOperationDistance } from "../fund-operation-distance";
 import { finitePrice } from "../quantitative-position";
+import FundIntradayReference from "./FundIntradayReference";
 import "./OperationQuickTable.css";
 
 export interface OperationQuickRow {
   id: string;
   code: string;
+  market?: string | null;
   name: string;
   status: string;
   tone?: string;
@@ -66,10 +68,12 @@ export default function OperationQuickTable({
   rows,
   onSelect,
   returnView = "holding",
+  intradayEnabled = true,
 }: {
   rows: readonly OperationQuickRow[];
   onSelect: (id: string) => void;
   returnView?: "holding" | "recent";
+  intradayEnabled?: boolean;
 }) {
   const [expanded, setExpanded] = useState(false);
   const tableId = useId();
@@ -85,15 +89,20 @@ export default function OperationQuickTable({
             role="region"
             aria-label="滚动查看操作表格"
           >
-            <table id={tableId} aria-label="今日操作速览">
+            <table
+              id={tableId}
+              aria-label="今日操作速览"
+              data-intraday={intradayEnabled}
+            >
               <thead>
                 <tr>
                   <th scope="col">基金名称与代码</th>
                   <th scope="col">状态</th>
                   <th scope="col">
-                    净值 / 当日涨跌
+                    已披露净值 / 该日涨跌
                     <small>净值日期 · 近两年分位</small>
                   </th>
+                  {intradayEnabled && <th scope="col">盘中参考</th>}
                   <th scope="col">参考买区／卖区</th>
                   <th scope="col">参考止盈空间</th>
                   <th scope="col">
@@ -167,6 +176,17 @@ export default function OperationQuickTable({
                           {percent(position.percentile)}
                         </small>
                       </td>
+                      {intradayEnabled && (
+                        <td>
+                          {/^\d{6}$/.test(row.code) &&
+                          (row.market ?? row.plan?.market ?? "FUND_CN") ===
+                            "FUND_CN" ? (
+                            <FundIntradayReference code={row.code} compact />
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      )}
                       <td className="op-operation-quick-number">
                         <span>买 {range(position.low, position.high)}</span>
                         <small>

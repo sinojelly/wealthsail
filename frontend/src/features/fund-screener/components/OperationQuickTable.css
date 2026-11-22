@@ -22,6 +22,9 @@
   text-align: left;
   font-size: 0.83rem;
 }
+.op-operation-quick table[data-intraday="true"] {
+  min-width: 62rem;
+}
 .op-operation-quick :is(td, th) {
   padding: 0.45rem;
   vertical-align: top;
@@ -90,7 +93,8 @@
   .op-operation-quick-scroll {
     overflow: visible;
   }
-  .op-operation-quick table {
+  .op-operation-quick table,
+  .op-operation-quick table[data-intraday="true"] {
     table-layout: fixed;
     min-width: 0;
     font-size: 10px;
@@ -118,6 +122,9 @@
   }
   .op-operation-quick thead th:nth-child(6) {
     width: 10%;
+  }
+  .op-operation-quick table[data-intraday="true"] thead th {
+    width: auto;
   }
   .op-operation-quick small {
     font-size: 9px;

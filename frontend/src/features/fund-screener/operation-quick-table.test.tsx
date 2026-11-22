@@ -1,7 +1,9 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import OperationQuickTable from "./components/OperationQuickTable";
 import { frozenPlan } from "./personal-funds.test-data";
+import * as intraday from "../../api/intraday-references";
+import { intradayBatch, intradayItem } from "./intraday-reference.test-data";
 
 it("shows the first five complete rows and lets keyboard users open any additional fund", async () => {
   const rows = Array.from({ length: 7 }, (_, index) => ({
@@ -69,7 +71,7 @@ it.each([
     expect(change.closest("td")).toHaveTextContent("1.2500");
     expect(change.closest("td")).toHaveTextContent("2026-11-16");
     expect(
-      screen.getByRole("columnheader", { name: /净值.*当日涨跌/ }),
+      screen.getByRole("columnheader", { name: /已披露净值.*该日涨跌/ }),
     ).toBeVisible();
   },
 );
@@ -136,4 +138,36 @@ it("does not reuse a plan daily change when the NAV was explicitly replaced", ()
     />,
   );
   expect(screen.getByLabelText("净值当日涨跌幅")).toHaveTextContent("—");
+});
+
+it("requests only visible quick-table rows until the list is expanded", async () => {
+  const get = vi
+    .spyOn(intraday, "getIntradayReferences")
+    .mockImplementation(async (codes) =>
+      intradayBatch(codes.map((code) => intradayItem(code))),
+    );
+  try {
+    const rows = Array.from({ length: 7 }, (_, index) => ({
+      id: String(index),
+      code: String(100001 + index),
+      name: `示例基金 ${index}`,
+      status: "接近买区",
+      advice: "观察",
+    }));
+    render(<OperationQuickTable rows={rows} onSelect={() => {}} />);
+    expect(
+      screen.getByRole("columnheader", { name: "盘中参考" }),
+    ).toBeVisible();
+    expect(await screen.findAllByText("+1.25%")).toHaveLength(5);
+    expect(get.mock.calls.map(([codes]) => codes)).toEqual([
+      ["100001", "100002", "100003", "100004", "100005"],
+    ]);
+    await userEvent.click(
+      screen.getByRole("button", { name: "查看全部 7 只" }),
+    );
+    await waitFor(() => expect(screen.getAllByText("+1.25%")).toHaveLength(7));
+    expect(get.mock.lastCall?.[0]).toEqual(["100006", "100007"]);
+  } finally {
+    get.mockRestore();
+  }
 });

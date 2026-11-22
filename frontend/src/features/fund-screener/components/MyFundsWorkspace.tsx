@@ -26,6 +26,7 @@ import { FundWatchQuote } from "./PriceWatchSummary";
 import ViewportFundChart from "./ViewportFundChart";
 import FundReferenceDetails from "./FundReferenceDetails";
 import FundPriceTracks from "./FundPriceTracks";
+import FundIntradayReference from "./FundIntradayReference";
 import OperationQuickTable, {
   type OperationQuickRow,
 } from "./OperationQuickTable";
@@ -132,6 +133,7 @@ function FundCardContent({
           </>
         )}
         {group.reference && <FundReferenceDetails fund={group.reference} />}
+        {publicCode && <FundIntradayReference code={publicCode} />}
         {chosen && (
           <details
             className="op-my-fund-frozen-history op-print-disclosure"
@@ -657,6 +659,7 @@ function quickOperationRow(group: PersonalFundGroup): OperationQuickRow | null {
     id: group.key,
     name: fundDisplayName(group.label, group.code),
     code: group.code ?? "",
+    market: group.market,
     plan,
     currentNav,
     currentNavAsOf: quoteMatches

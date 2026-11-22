@@ -327,6 +327,7 @@ export default function TodayFocus({
     <>
       <OperationQuickTable
         returnView="recent"
+        intradayEnabled={frozenNavHistories === undefined}
         rows={board.funds
           .filter(({ priority }) => priority.tone !== "neutral")
           .map((fund) => {

@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as api from "../../api/study-api";
 import * as funds from "../../api/funds";
 import * as personal from "../../api/personal-funds";
+import * as intraday from "../../api/intraday-references";
+import { intradayBatch, intradayItem } from "./intraday-reference.test-data";
 import MyFundsWorkspace from "./components/MyFundsWorkspace";
 import PersonalActionReminders from "./components/PersonalActionReminders";
 import type {
@@ -33,6 +35,10 @@ vi.mock("../../api/funds", async (original) => ({
   getLatestFundQuotes: vi.fn(),
   getFundNavHistory: vi.fn(),
 }));
+vi.mock("../../api/intraday-references", () => ({
+  getIntradayReferences: vi.fn(),
+  refreshIntradayReferences: vi.fn(),
+}));
 
 function Location() {
   const location = useLocation();
@@ -54,6 +60,13 @@ function show(ui: React.ReactNode, path = "/fund-screener?keep=yes") {
 }
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(intraday.getIntradayReferences).mockImplementation(async (codes) =>
+    intradayBatch(
+      codes.map((code) =>
+        intradayItem(code, { mapping: null, reference: null }),
+      ),
+    ),
+  );
   vi.mocked(personal.getPersonalFundsReference).mockResolvedValue({
     version: "personal-funds-reference-v1",
     source: "LOCAL_DATABASE_ONLY",
@@ -546,6 +559,9 @@ it("does not fetch missing personal chart data on scroll or plan selection", asy
 });
 
 it("loads private holding and original plans independently of a failed public report and only reads the chosen detail", async () => {
+  vi.mocked(intraday.getIntradayReferences).mockImplementation(async (codes) =>
+    intradayBatch(codes.map((code) => intradayItem(code))),
+  );
   const user = userEvent.setup();
   const first = fundTrack("first");
   const second = fundTrack("second");
@@ -565,13 +581,22 @@ it("loads private holding and original plans independently of a failed public re
   expect(card).toHaveTextContent("已持仓");
   expect(card).toHaveTextContent("最新确认净值");
   expect(card).toHaveTextContent("1.1410");
+  const current = await within(card).findByRole("region", { name: "盘中参考" });
+  expect(within(current).getByRole("link", { name: "示例行情" })).toBeVisible();
+  expect(intraday.getIntradayReferences).toHaveBeenCalledExactlyOnceWith(
+    ["024194"],
+    expect.any(AbortSignal),
+  );
   const history = within(card).getByText(/查看关联历史研究复盘/);
   expect(history.closest("details")).not.toHaveAttribute("open");
   expect(
     within(card).queryByRole("region", { name: "当前选择的冻结计划" }),
   ).not.toBeInTheDocument();
   await user.click(history);
-  await within(card).findByRole("region", { name: "当前选择的冻结计划" });
+  const frozen = await within(card).findByRole("region", {
+    name: "当前选择的冻结计划",
+  });
+  expect(within(frozen).queryByRole("region", { name: "盘中参考" })).toBeNull();
   expect(card).toHaveTextContent("1.0500–1.1500");
   expect(card).toHaveTextContent("计划行情基准");
   expect(card).toHaveTextContent("研究建立时间");
@@ -588,6 +613,7 @@ it("loads private holding and original plans independently of a failed public re
   );
   expect(api.getStudyDetail).toHaveBeenCalledTimes(1);
   expect(card).toHaveTextContent("版本 2");
+  expect(intraday.getIntradayReferences).toHaveBeenCalledTimes(1);
 });
 
 it("renders ten expanded charts immediately from the personal response, including offscreen funds", async () => {

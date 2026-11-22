@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import FundScreenerPage from "./FundScreenerPage";
 import { renderWithSession } from "../../test/render-with-session";
 import { fundTrack } from "./personal-funds.test-data";
+import { intradayBatch, intradayItem } from "./intraday-reference.test-data";
 
 it("keeps refresh, four-workspace navigation and visible NAV reads free of research commands", async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
@@ -68,6 +69,21 @@ it("keeps refresh, four-workspace navigation and visible NAV reads free of resea
         };
       else if (path === "/v1/funds/quotes")
         data = { asOf: "2026-11-07T04:00:00Z", items: [] };
+      else if (
+        path === "/v1/funds/intraday-references" &&
+        (init?.method ?? "GET") === "GET"
+      )
+        data = intradayBatch(
+          (url.searchParams.get("codes") ?? "")
+            .split(",")
+            .map((code) =>
+              intradayItem(code, {
+                refreshAllowed: false,
+                reasonCodes: ["CLOSED"],
+              }),
+            ),
+          { marketSession: "CLOSED" },
+        );
       else if (
         path === "/v1/investment/personal-funds-reference/refresh" &&
         explicitPersonalRefresh &&
@@ -145,6 +161,9 @@ it("keeps refresh, four-workspace navigation and visible NAV reads free of resea
     ).toBe(true);
     expect(
       reads.some((url) => url.startsWith("GET /v1/funds/991042/nav-history")),
+    ).toBe(true);
+    expect(
+      reads.some((url) => url.startsWith("GET /v1/funds/intraday-references?")),
     ).toBe(true);
   };
   try {

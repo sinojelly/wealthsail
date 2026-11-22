@@ -7,6 +7,8 @@ import type {
 import { frozenPlan } from "./personal-funds.test-data";
 import TodayFocus from "./components/TodayFocus";
 import { todayPriority } from "./today-action-board";
+import * as intraday from "../../api/intraday-references";
+import { intradayBatch, intradayItem } from "./intraday-reference.test-data";
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -87,6 +89,50 @@ it("uses matching NAV history for recent returns while keeping the disclosed dai
   expect(within(table).getByLabelText("近1周涨跌幅")).toHaveTextContent(
     "+10.00%",
   );
+});
+
+it("subscribes the current quick row and plan detail but sends zero intraday requests for the same historical view", async () => {
+  const get = vi
+    .spyOn(intraday, "getIntradayReferences")
+    .mockResolvedValue(intradayBatch([intradayItem("023122")]));
+  const post = vi.spyOn(intraday, "refreshIntradayReferences");
+  try {
+    const data = context();
+    data.dailyResearch!.report!.discoveryActionableZones = [plan("023122")];
+    const table = () => screen.getByRole("table", { name: "今日操作速览" });
+    const current = renderWithSession(
+      <TodayFocus data={data} onViewEvidence={() => {}} />,
+    );
+    expect(await within(table()).findByText("+1.25%")).toBeVisible();
+    const currentPlan = screen.getByRole("region", { name: "盘中参考" });
+    expect(
+      within(currentPlan).getByRole("link", { name: "示例行情" }),
+    ).toBeVisible();
+    expect(get).toHaveBeenCalledTimes(1);
+    current.unmount();
+    await act(async () => {});
+    get.mockClear();
+    const historical = renderWithSession(
+      <TodayFocus
+        data={data}
+        onViewEvidence={() => {}}
+        frozenNavHistories={{}}
+      />,
+    );
+    const historicalRow = screen.getByTestId("today-fund-row");
+    expect(within(historicalRow).getByText(/研究时确认净值/)).toBeVisible();
+    expect(
+      within(table()).queryByRole("columnheader", { name: "盘中参考" }),
+    ).toBeNull();
+    expect(screen.queryByRole("region", { name: "盘中参考" })).toBeNull();
+    await act(async () => {});
+    expect(get).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
+    historical.unmount();
+  } finally {
+    get.mockRestore();
+    post.mockRestore();
+  }
 });
 
 it("shows unaudited direction and mentioned-fund reference levels and band charts on the card front", async () => {

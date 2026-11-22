@@ -5,6 +5,7 @@ import { referenceTrack } from "../quantitative-position";
 import { timeLabel } from "../macro-display";
 import QuantitativePricePanel from "./QuantitativePricePanel";
 import ViewportFundChart from "./ViewportFundChart";
+import FundIntradayReference from "./FundIntradayReference";
 import type { FundNavHistory } from "../../../api/funds";
 
 /** Server-calculated reference levels remain readable for every research status. */
@@ -41,6 +42,10 @@ export default function OpportunityFundReference({
         <strong>{planPrice(plan.currentPrice, plan)}</strong>{" "}
         {planUnit(plan.unit)} · {timeLabel(plan.asOf)}
       </p>
+      {!historical &&
+        plan.market !== "SSE" &&
+        plan.priceBasis === "UNIT_NAV" &&
+        /^\d{6}$/.test(code) && <FundIntradayReference code={code} />}
       <div className="op-insight-fund-layout">
         <QuantitativePricePanel
           plan={plan}
