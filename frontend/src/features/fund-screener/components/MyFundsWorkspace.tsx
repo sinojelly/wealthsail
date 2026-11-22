@@ -635,13 +635,40 @@ function quickOperationRow(group: PersonalFundGroup): OperationQuickRow | null {
     deepLoss && action?.tone !== "stop" ? guidance.advice : action?.advice;
   if (!advice) return null;
   const confirmed = group.reference?.confirmedNav;
+  const currentNav =
+    position.current ?? (confirmed?.usable ? confirmed.value : null);
+  const latestConfirmed = newest(
+    [
+      confirmed,
+      group.holding?.confirmedNav,
+      ...group.tracks.map((row) => row.priceWatch?.confirmedNav),
+    ].filter(
+      (row) =>
+        (!row?.fundCode || row.fundCode === group.code) &&
+        (!row?.subjectId || row.subjectId === group.code),
+    ),
+  );
+  const quote = position.current == null ? confirmed : latestConfirmed;
+  const current = finitePrice(currentNav);
+  const quoteMatches = current != null && finitePrice(quote?.value) === current;
+  const planMatches =
+    !quote && current != null && finitePrice(plan?.currentPrice) === current;
   return {
     id: group.key,
     name: fundDisplayName(group.label, group.code),
     code: group.code ?? "",
     plan,
-    currentNav:
-      position.current ?? (confirmed?.usable ? confirmed.value : null),
+    currentNav,
+    currentNavAsOf: quoteMatches
+      ? (quote?.asOf ?? null)
+      : planMatches
+        ? (plan?.asOf ?? null)
+        : null,
+    currentChangePct: quoteMatches
+      ? (quote?.changePct ?? null)
+      : planMatches
+        ? (plan?.currentChangePct ?? null)
+        : null,
     status:
       position.inBuyZone || position.stopTriggered
         ? position.label

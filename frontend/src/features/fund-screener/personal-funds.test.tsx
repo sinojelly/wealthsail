@@ -345,6 +345,10 @@ it("opens the matching NAV chart from the quick table and counts near-sell holdi
   show(<MyFundsWorkspace actor="quick-actions" />);
   const quick = await screen.findByRole("region", { name: "今日操作速览表" });
   expect(quick).toHaveTextContent("1.3100");
+  expect(within(quick).getByLabelText("净值当日涨跌幅")).toHaveTextContent(
+    "-0.38%",
+  );
+  expect(quick).toHaveTextContent(history.asOf!);
   expect(quick).toHaveTextContent("接近卖区");
   expect(
     screen.getByRole("region", { name: "我的持仓总览" }),
@@ -364,6 +368,73 @@ it("opens the matching NAV chart from the quick table and counts near-sell holdi
     "-0.38%",
   );
 });
+
+it.each([
+  { source: "reference", changePct: "-0.379" },
+  { source: "holding", changePct: "-0.379" },
+  { source: "tracked", changePct: "-0.379" },
+  { source: "reference", changePct: null },
+])(
+  "uses the latest $source quote's date and daily return $changePct together in the quick table",
+  async ({ source, changePct }) => {
+    const code = "004069";
+    const plan = frozenPlan(code);
+    plan.currentChangePct = "9.99";
+    const staleQuote = {
+      ...heldFund(code).confirmedNav!,
+      value: "1.12",
+      asOf: "2026-11-04",
+      changePct: "8.88",
+    };
+    const latestQuote = {
+      ...staleQuote,
+      value: "1.13",
+      asOf: "2026-11-06",
+      changePct,
+    };
+    const holding = heldFund(code);
+    holding.confirmedNav = source === "holding" ? latestQuote : staleQuote;
+    const track = fundTrack("latest-quote", code);
+    track.priceWatch!.confirmedNav =
+      source === "tracked" ? latestQuote : staleQuote;
+    vi.mocked(api.getStudyTracks).mockResolvedValue({
+      items: [track],
+      heldFunds: [holding],
+      total: 1,
+    });
+    vi.mocked(personal.getPersonalFundsReference).mockResolvedValue({
+      version: "personal-funds-reference-v1",
+      source: "LOCAL_DATABASE_ONLY",
+      readOnly: true,
+      asOf: "2026-11-07",
+      funds: [
+        {
+          key: `FUND_CN:${code}`,
+          fundCode: code,
+          fundMarket: "FUND_CN",
+          label: "每日涨跌观察",
+          relationships: ["HELD"],
+          investmentEligible: false,
+          plan,
+          history: null,
+          confirmedNav: source === "reference" ? latestQuote : staleQuote,
+          currentEstimate: null,
+          missingReasons: [],
+        },
+      ],
+    });
+    show(<MyFundsWorkspace actor={`daily-${source}`} />);
+    const quick = await screen.findByRole("region", { name: "今日操作速览表" });
+    expect(quick).toHaveTextContent("1.1300");
+    expect(quick).toHaveTextContent("2026-11-06");
+    if (changePct != null)
+      expect(within(quick).getByLabelText("净值当日涨跌幅")).toHaveTextContent(
+        "-0.38%",
+      );
+    expect(quick).not.toHaveTextContent("+9.99%");
+    expect(quick).not.toHaveTextContent("+8.88%");
+  },
+);
 
 it("only synchronizes personal NAV after an explicit refresh and preserves existing cards if it fails", async () => {
   vi.mocked(personal.refreshPersonalFundsReference).mockRejectedValueOnce(
