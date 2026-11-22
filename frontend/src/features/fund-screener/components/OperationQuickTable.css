@@ -53,6 +53,25 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+.op-operation-quick .op-nav-change {
+  margin-left: 0.35rem;
+  font-weight: 650;
+}
+.op-operation-quick .op-nav-change-up {
+  color: #b4232d;
+}
+.op-operation-quick .op-nav-change-down {
+  color: #087f5b;
+}
+.op-operation-quick .op-nav-change-flat {
+  color: #000;
+}
+.op-operation-quick .op-nav-change-missing {
+  color: #566c80;
+}
+.op-operation-quick-note {
+  margin-top: 0.5rem;
+}
 .op-operation-quick-caution {
   display: table;
   margin-top: 0.25rem;

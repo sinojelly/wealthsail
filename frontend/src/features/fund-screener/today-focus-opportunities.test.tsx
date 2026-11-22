@@ -63,6 +63,32 @@ function context(): OpportunityContext {
   } as unknown as OpportunityContext;
 }
 
+it("uses matching NAV history for recent returns while keeping the disclosed daily change", () => {
+  const data = context();
+  const fund = plan("000001", "1.10");
+  fund.currentChangePct = "-0.38";
+  fund.series!.points = [
+    { date: "2026-11-02", value: "1.00" },
+    { date: "2026-11-03", value: "1.04" },
+    { date: "2026-11-04", value: "1.10" },
+    { date: "2026-11-05", value: "1.08" },
+    { date: "2026-11-06", value: "1.05" },
+    { date: "2026-11-09", value: "1.10" },
+  ];
+  data.dailyResearch!.report!.discoveryActionableZones = [fund];
+  renderWithSession(<TodayFocus data={data} onViewEvidence={() => {}} />);
+  const table = screen.getByRole("table", { name: "今日操作速览" });
+  expect(within(table).getByLabelText("净值当日涨跌幅")).toHaveTextContent(
+    "-0.38%",
+  );
+  expect(within(table).getByLabelText("近3天涨跌幅")).toHaveTextContent(
+    "0.00%",
+  );
+  expect(within(table).getByLabelText("近1周涨跌幅")).toHaveTextContent(
+    "+10.00%",
+  );
+});
+
 it("shows unaudited direction and mentioned-fund reference levels and band charts on the card front", async () => {
   vi.stubGlobal("IntersectionObserver", undefined);
   const data = context();

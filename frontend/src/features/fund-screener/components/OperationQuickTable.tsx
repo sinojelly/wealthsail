@@ -14,6 +14,12 @@ export interface OperationQuickRow {
   caution?: string;
   plan?: ActionableZoneResult | null;
   currentNav?: number | string | null;
+  currentNavAsOf?: string | null;
+  currentChangePct?: number | string | null;
+  recentChanges?: {
+    threeDayPct: number | null;
+    weekPct: number | null;
+  };
   holdingReturnPct?: number | string | null;
   advice: string;
 }
@@ -21,18 +27,49 @@ export interface OperationQuickRow {
 const previewRows = 5;
 
 function percent(value: number | string | null | undefined, signed = false) {
-  if (value == null || value === "" || !Number.isFinite(Number(value)))
+  if (
+    value == null ||
+    String(value).trim() === "" ||
+    !Number.isFinite(Number(value))
+  )
     return "—";
   const pct = Number(value);
   return `${signed && pct > 0 ? "+" : ""}${pct.toFixed(2)}%`;
 }
 
+function Change({
+  value,
+  label,
+}: {
+  value: number | string | null | undefined;
+  label: string;
+}) {
+  const valid =
+    value != null &&
+    String(value).trim() !== "" &&
+    Number.isFinite(Number(value));
+  const tone = !valid
+    ? "missing"
+    : Number(value) > 0
+      ? "up"
+      : Number(value) < 0
+        ? "down"
+        : "flat";
+  return (
+    <span className={`op-nav-change op-nav-change-${tone}`} aria-label={label}>
+      {percent(value, true)}
+    </span>
+  );
+}
+
 export default function OperationQuickTable({
   rows,
   onSelect,
+  returnView = "holding",
 }: {
   rows: readonly OperationQuickRow[];
   onSelect: (id: string) => void;
+  returnView?: "holding" | "recent";
 }) {
   const [expanded, setExpanded] = useState(false);
   const tableId = useId();
@@ -53,10 +90,15 @@ export default function OperationQuickTable({
                 <tr>
                   <th scope="col">基金名称与代码</th>
                   <th scope="col">状态</th>
-                  <th scope="col">当前净值（近两年分位）</th>
+                  <th scope="col">
+                    净值 / 当日涨跌
+                    <small>净值日期 · 近两年分位</small>
+                  </th>
                   <th scope="col">参考买区／卖区</th>
                   <th scope="col">参考止盈空间</th>
-                  <th scope="col">我的持仓盈亏</th>
+                  <th scope="col">
+                    {returnView === "recent" ? "最近涨跌情况" : "我的持仓盈亏"}
+                  </th>
                   <th scope="col">操作参考</th>
                 </tr>
               </thead>
@@ -74,6 +116,18 @@ export default function OperationQuickTable({
                     position.sellLow != null && current != null
                       ? position.sellLow / current - 1
                       : null;
+                  const navDate =
+                    row.currentNavAsOf === undefined &&
+                    row.currentNav === undefined
+                      ? row.plan?.asOf
+                      : row.currentNavAsOf;
+                  const dailyChange =
+                    current == null
+                      ? null
+                      : row.currentChangePct === undefined &&
+                          row.currentNav === undefined
+                        ? row.plan?.currentChangePct
+                        : row.currentChangePct;
                   const format = (value: number | null) =>
                     value == null
                       ? "—"
@@ -107,7 +161,11 @@ export default function OperationQuickTable({
                       </td>
                       <td className="op-operation-quick-number">
                         {format(current)}
-                        <small>{percent(position.percentile)}</small>
+                        <Change value={dailyChange} label="净值当日涨跌幅" />
+                        <small>
+                          {navDate?.slice(0, 10) ?? "日期待补齐"} · 分位{" "}
+                          {percent(position.percentile)}
+                        </small>
                       </td>
                       <td className="op-operation-quick-number">
                         <span>买 {range(position.low, position.high)}</span>
@@ -123,7 +181,26 @@ export default function OperationQuickTable({
                             : percent(firstTarget * 100, true)}
                       </td>
                       <td className="op-operation-quick-number">
-                        {percent(row.holdingReturnPct, true)}
+                        {returnView === "recent" ? (
+                          <>
+                            <div>
+                              近3天{" "}
+                              <Change
+                                value={row.recentChanges?.threeDayPct}
+                                label="近3天涨跌幅"
+                              />
+                            </div>
+                            <div>
+                              近1周{" "}
+                              <Change
+                                value={row.recentChanges?.weekPct}
+                                label="近1周涨跌幅"
+                              />
+                            </div>
+                          </>
+                        ) : (
+                          percent(row.holdingReturnPct, true)
+                        )}
                       </td>
                       <td>{row.advice}</td>
                     </tr>
@@ -132,6 +209,12 @@ export default function OperationQuickTable({
               </tbody>
             </table>
           </div>
+          {returnView === "recent" && (
+            <small className="op-operation-quick-note">
+              近3天、近1周分别按最近3、5个净值日的单位净值累计涨跌计算；数据不足显示
+              —。
+            </small>
+          )}
           {rows.length > previewRows && (
             <button
               type="button"

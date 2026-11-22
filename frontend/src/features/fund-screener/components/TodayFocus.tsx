@@ -10,6 +10,8 @@ import { finitePrice, referenceTrack } from "../quantitative-position";
 import { sourceHref, timeLabel } from "../macro-display";
 import { fundOperationDistance } from "../fund-operation-distance";
 import { todayFundReading } from "../today-fund-reading";
+import { planNavSnapshot } from "../plan-nav-snapshot";
+import { recentNavChanges } from "../recent-nav-changes";
 import ObservationSection from "./ObservationSection";
 import OpportunityFundReference from "./OpportunityFundReference";
 import QuantitativePricePanel from "./QuantitativePricePanel";
@@ -324,20 +326,34 @@ export default function TodayFocus({
   return (
     <>
       <OperationQuickTable
+        returnView="recent"
         rows={board.funds
           .filter(({ priority }) => priority.tone !== "neutral")
-          .map((fund) => ({
-            id: fund.key,
-            code: fund.code,
-            name: fund.name,
-            status: fund.priority.label,
-            tone: fund.priority.tone,
-            plan: fund.plans[0],
-            holdingReturnPct: frozenNavHistories
-              ? null
-              : data.sellRiskAlerts?.holdingReturnPcts?.[fund.code],
-            advice: todayFundReading(fund).advice,
-          }))}
+          .map((fund) => {
+            const plan = fund.plans[0];
+            const history =
+              frozenNavHistories !== undefined
+                ? frozenNavHistories[fund.code]
+                : planNavSnapshot(plan, fund.name);
+            const changes = recentNavChanges(
+              history?.fundCode === fund.code &&
+                history.priceBasis === "UNIT_NAV"
+                ? history.points
+                : [],
+              plan.currentPrice,
+              plan.asOf,
+            );
+            return {
+              id: fund.key,
+              code: fund.code,
+              name: fund.name,
+              status: fund.priority.label,
+              tone: fund.priority.tone,
+              plan,
+              recentChanges: changes,
+              advice: todayFundReading(fund).advice,
+            };
+          })}
         onSelect={(key) => revealFund(key, true)}
       />
       <MacroCycleOverview
