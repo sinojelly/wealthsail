@@ -56,11 +56,25 @@ COPY requirements.txt .
 # Configurable PyPI mirror
 ARG PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple
 
-RUN python -m pip install \
-    --index-url "${PIP_INDEX_URL}" \
-    --timeout 30 \
-    --retries 3 \
-    -r requirements.txt
+# pip's connection retries do not cover every TLS failure while streaming a file.
+# Retry the complete install, but fail the build if all three attempts fail.
+RUN set -eu; \
+    for attempt in 1 2 3; do \
+        if python -m pip install \
+            --index-url "${PIP_INDEX_URL}" \
+            --timeout 30 \
+            --retries 3 \
+            -r requirements.txt; then \
+            break; \
+        fi; \
+        if [ "$attempt" -eq 3 ]; then \
+            echo "Python dependency installation failed after 3 attempts." >&2; \
+            exit 1; \
+        fi; \
+        pip_retry_delay=$((attempt * 5)); \
+        echo "Python dependency installation failed; retrying in ${pip_retry_delay}s (${attempt}/3)." >&2; \
+        sleep "$pip_retry_delay"; \
+    done
 
 
 # 应用代码与迁移/种子脚本
