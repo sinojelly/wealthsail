@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, Response, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.common.database import Pool, tenant_transaction
 from backend.common.tenancy import TenantContext
@@ -19,6 +20,45 @@ from backend.funds import service
 
 
 router = APIRouter(prefix="/funds", tags=["funds"])
+
+
+class IntradayReferenceRefreshRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    fund_codes: list[Annotated[str, Field(pattern=r"^[0-9]{6}$")]] = Field(
+        alias="fundCodes", min_length=1, max_length=32
+    )
+
+
+@router.get("/intraday-references")
+async def intraday_references(
+    codes: str = Query(pattern=r"^[0-9]{6}(,[0-9]{6}){0,31}$", max_length=223),
+    pool: Pool = Depends(get_pool),
+    ctx: TenantContext = Depends(get_tenant_context),
+    request_id: str = Depends(get_request_id),
+) -> dict:
+    """Read public ETF/index reference cache without provider requests."""
+    from backend.funds.intraday_reference import read_references
+
+    data = await read_references(pool, ctx, codes.split(","), now_shanghai())
+    return ok(data, request_id=request_id, as_of=now_shanghai())
+
+
+@router.post("/intraday-references/refresh")
+async def refresh_intraday_references(
+    body: IntradayReferenceRefreshRequest,
+    response: Response,
+    pool: Pool = Depends(get_pool),
+    ctx: TenantContext = Depends(get_tenant_context),
+    request_id: str = Depends(get_request_id),
+) -> dict:
+    """Refresh only display references; no NAV/portfolio/report writes."""
+    from backend.funds.intraday_reference import refresh_references
+
+    data = await refresh_references(pool, ctx, body.fund_codes, now_shanghai())
+    if any(item.get("refreshStatus") == "IN_PROGRESS" for item in data["items"]):
+        response.status_code = status.HTTP_202_ACCEPTED
+    return ok(data, request_id=request_id, as_of=now_shanghai())
 
 
 @router.get("/quotes")

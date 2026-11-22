@@ -609,6 +609,19 @@ async def upsert_trading_calendar_rows(
         """,
         rows,
     )
+    await conn.executemany(
+        """
+        INSERT INTO reference.market_calendar_confirmations
+            (market,calendar_date,is_trading_day,source_uri,source_version,confirmed_at)
+        VALUES ('SSE',$1,$2,
+                'https://finance.sina.com.cn/realstock/company/klc_td_sh.txt',
+                'sina-confirmed-trading-history-v1',statement_timestamp())
+        ON CONFLICT (market,calendar_date) DO UPDATE
+        SET is_trading_day=EXCLUDED.is_trading_day,source_uri=EXCLUDED.source_uri,
+            source_version=EXCLUDED.source_version,confirmed_at=EXCLUDED.confirmed_at
+        """,
+        rows,
+    )
     return len(rows)
 
 

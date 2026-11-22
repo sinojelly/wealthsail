@@ -35,6 +35,11 @@ class Settings(BaseSettings):
     log_level: str = Field(default="INFO")
     api_prefix: str = Field(default="/api/v1")
     timezone: str = Field(default="Asia/Shanghai")
+    # Explicit opt-in for NAS trading-session acceptance; source clock semantics
+    # remain UNKNOWN_TIME until separately verified. Never enables NAV estimates.
+    fund_intraday_reference_source: Literal["disabled", "sina_pilot"] = Field(
+        default="disabled"
+    )
     cors_origins: list[str] = Field(default_factory=lambda: ["http://localhost:5173"])
 
     # --- Database -----------------------------------------------------------
