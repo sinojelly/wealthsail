@@ -144,6 +144,18 @@ def _patch_worker_loops(monkeypatch, events: list[str], stop_event):
         finally:
             events.append("recovery-stopped")
 
+    async def reference_mapping(*_args, **_kwargs):
+        events.append("reference-mapping-start")
+        try:
+            await asyncio.Future()
+        finally:
+            await asyncio.sleep(0)
+            events.append("reference-mapping-stopped")
+
+    from backend.jobs import reference_mapping as mapping_job
+
+    monkeypatch.setattr(mapping_job, "run_reference_mapping_worker", reference_mapping)
+
     monkeypatch.setattr(worker, "get_settings", lambda: settings)
     monkeypatch.setattr(
         worker, "validate_runtime_settings", lambda _settings, *, process: settings
@@ -216,6 +228,8 @@ async def test_macro_bootstrap_runs_after_loops_start_and_is_awaited_before_pool
     assert events.index("macro-start") > events.index("data-task-start")
     assert events.index("macro-stopped") < events.index("pool-close")
     assert events.index("recovery-stopped") < events.index("pool-close")
+    assert events.index("reference-mapping-start") > events.index("data-task-start")
+    assert events.index("reference-mapping-stopped") < events.index("pool-close")
 
 
 @pytest.mark.asyncio
