@@ -26,6 +26,7 @@ from backend.common.database import (
 )
 from backend.config import get_settings
 from backend.dependencies import now_shanghai
+from backend.inference.research import execute_public_research, prepare_public_research
 from backend.integrations.codex_research import (
     CodexOutputError,
     ResearchResult,
@@ -929,19 +930,11 @@ async def _execute_daily_research(
                 "discovery input exceeds this batch's byte budget",
                 rule_id="RESEARCH_INPUT_BUDGET_EXCEEDED",
             )
-    unavailable, cli = None, {}
-    remote_codex = bool(getattr(settings, "codex_runner_url", ""))
     try:
-        if remote_codex:
-            from backend.integrations import codex_client
-
-            cli = await codex_client.preflight(settings)
-        else:
-            cli = await preflight_codex(settings.daily_research_codex_path)
+        research_route = await prepare_public_research(settings, preflight_local=preflight_codex)
     except Exception as exc:  # noqa: BLE001 -- safe preflight failure, no gateway fallback
-        unavailable = type(exc).__name__
-    if unavailable:
-        return {"status": "FAILED", "errorClass": unavailable}
+        return {"status": "FAILED", "errorClass": type(exc).__name__}
+    remote_codex = research_route.remote
     schedule = _schedule(settings)
     due = pipeline.get("scheduled_for") if pipeline else None
     if isinstance(due, str):
@@ -952,7 +945,7 @@ async def _execute_daily_research(
         else scheduled_for(stamp, schedule_time=schedule["schedule_time"])
     )
     packet_day = local(datetime.fromisoformat(packet["asOf"])).date()
-    deadlines = research_deadlines(settings.daily_research_timeout_seconds)
+    deadlines = research_deadlines(research_route.timeout)
     while True:
         dispatched = local(now_shanghai())
         if not model_budget_fits(
@@ -1013,7 +1006,7 @@ async def _execute_daily_research(
                         packet,
                         input_hash=hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
                         prompt_version=PROMPT_VERSION,
-                        cli_version=cli.get("version"),
+                        cli_version=research_route.cli_version,
                         source_batch_id=source_batch_id,
                         **(
                             {"schedule_time": due.strftime("%H:%M")}
@@ -1076,7 +1069,7 @@ async def _execute_daily_research(
             source_batch_id,
         )
     result = {"status": "FAILED", "runId": str(run_id)}
-    payload, error = None, unavailable
+    payload, error = None, None
     raw, checks, audit_error = None, None, None
     outcome, validated_at, raw_metadata = None, None, None
     deterministic_repair, repaired_formal_published = None, False
@@ -1131,10 +1124,7 @@ async def _execute_daily_research(
                 logger.warning("daily_research_progress_failed error_class=%s", type(exc).__name__)
 
     try:
-        if unavailable:
-            return result
-        model = settings.daily_research_model or getattr(settings, "codex_model", None)
-        selected_model = model or cli.get("selectedModel")
+        selected_model = research_route.model
 
         async def operation():
             nonlocal model_started, model_ms, model_operation_entered, execution_progress
@@ -1146,21 +1136,11 @@ async def _execute_daily_research(
             progress_task = asyncio.create_task(monitor_local_progress()) if not remote_codex else None
             try:
                 async with timer:
-                    if remote_codex:
-                        value = await codex_client.research(
-                            settings, prompt, output_schema,
-                            timeout=settings.daily_research_timeout_seconds,
-                            model=selected_model, identity=identity,
-                            on_exit=confirmed_model_exit, on_output=capture_model_result,
-                            on_progress=publish_progress,
-                            trace_usage=False,
-                        )
-                    else:
-                        value = await run_codex_research(
-                            cli["executable"], prompt, output_schema,
-                            timeout=settings.daily_research_timeout_seconds,
-                            model=selected_model, lifecycle=lifecycle,
-                        )
+                    value = await execute_public_research(
+                        research_route, prompt, output_schema, identity=identity, lifecycle=lifecycle,
+                        on_exit=confirmed_model_exit, on_output=capture_model_result,
+                        on_progress=publish_progress, run_local=run_codex_research,
+                    )
                     capture_model_result(value)
                     confirmed_model_exit(getattr(value, "research_execution_state", None))
                     return value
