@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import re
+from contextlib import aclosing
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, AsyncIterator
@@ -18,7 +19,9 @@ from typing import Any, AsyncIterator
 import anyio
 
 from backend.config import Settings
+from backend.ai_usage.calculation import tokens
 from backend.ai_usage.tracker import mark_business
+from backend.inference import router as inference_router
 from backend.integrations import codex_client
 from backend.integrations.market_data import Q_UNAVAILABLE, get_quote
 from backend.integrations.news_api import fetch_news
@@ -342,72 +345,105 @@ class ChatService:
     # ------------------------------------------------------------------
 
     async def stream_completion(
-        self,
-        request: ChatRequest,
-        system_context: str,
+        self, request: ChatRequest, system_context: str,
     ) -> AsyncIterator[str]:
-        """流式调用 LLM，逐 chunk yield SSE 格式的文本。
-
-        每个 chunk 格式: `data: {\"delta\": \"...\"}\n\n`
-        结束时发送:     `data: {\"done\": true}\n\n`
-        """
-        if not self.is_configured:
-            mark_business("FAILED")
-            yield _sse({"delta": "Codex 服务尚未配置，请联系管理员"})
-            yield _sse({"done": True})
-            return
-
-        model = request.model or self._model
-        if model != self._model:
+        """Keep the original SSE shape for existing service callers."""
+        if request.model is not None and request.model != self._model:
             mark_business("FAILED")
             yield _sse({"delta": "请求的模型未获准使用"})
             yield _sse({"done": True})
             return
+        async with aclosing(self.stream_events(request, system_context)) as events:
+            async for event in events:
+                for chunk in legacy_event(event):
+                    yield chunk
 
-        stream = codex_client.stream_chat(
-            self.settings, system_prompt=system_context, user_prompt=request.message,
-            # "codex" is a display label, never an invented CLI model name.
-            model=self.settings.codex_model,
+    async def stream_events(self, request, system_context, route=None):
+        """Produce text and one terminal while owning upstream cleanup."""
+        codex = route is None or route.mode == "CODEX_CLI"
+        if codex and not self.is_configured:
+            mark_business("FAILED")
+            yield terminal_error("AI_NOT_CONFIGURED", "Codex 服务尚未配置，请联系管理员")
+            return
+
+        stream = inference_router.stream(
+            self.settings, route, system_prompt=system_context, user_prompt=request.message,
         )
         pending = None
+        terminal = None
         try:
             while True:
                 pending = asyncio.create_task(stream.__anext__())
                 while not pending.done():
                     done, _ = await asyncio.wait({pending}, timeout=15)
                     if not done:
-                        # The browser ignores comments; proxies still receive
-                        # progress while Codex is thinking or waiting for text.
-                        yield ": heartbeat\n\n"
+                        yield None
                 try:
                     event = pending.result()
                 except StopAsyncIteration:
                     break
                 pending = None
                 if event.get("done") is True:
+                    terminal = {
+                        "type": "terminal", "done": True, "status": "SUCCEEDED",
+                        "usage": tokens(event.get("usage")), "observedModel": event.get("model"),
+                    }
                     break
                 if isinstance(event.get("delta"), str) and event["delta"]:
-                    yield _sse({"delta": event["delta"]})
+                    yield {"type": "delta", "delta": event["delta"]}
         except codex_client.CodexNotConfiguredError:
             mark_business("FAILED")
-            yield _sse({"delta": "Codex 服务尚未就绪，请联系管理员完成认证"})
+            terminal = terminal_error("AI_NOT_CONFIGURED", "Codex 服务尚未就绪，请联系管理员完成认证")
         except (asyncio.CancelledError, GeneratorExit):
             mark_business("CANCELLED")
             raise
         except Exception as exc:
             mark_business("FAILED")
-            logger.warning("Codex chat failed error_class=%s", type(exc).__name__)
-            yield _sse({"delta": "Codex 对话暂时不可用，请稍后重试"})
+            logger.warning("AI chat failed error_class=%s", type(exc).__name__)
+            terminal = provider_failure(exc, codex=codex)
         finally:
-            # ASGI disconnect handling can cancel the active AnyIO scope.
-            # Cleanup still has to reach the HTTP connection/native process.
             with anyio.CancelScope(shield=True):
                 if pending is not None:
                     if not pending.done():
                         pending.cancel()
                     await asyncio.gather(pending, return_exceptions=True)
                 await stream.aclose()
-        yield _sse({"done": True})
+        if terminal is None:
+            mark_business("FAILED")
+            terminal = terminal_error("AI_OUTPUT_INCOMPLETE", "推理连接未返回完成状态", "UNCERTAIN")
+        yield terminal
+
+
+def provider_failure(exc, *, codex):
+    if codex:
+        return terminal_error(
+            "AI_PROVIDER_ERROR", "Codex 对话暂时不可用，请稍后重试",
+            "UNCERTAIN" if getattr(exc, "inference_uncertain", False) else "FAILED",
+        )
+
+    from backend.inference.providers import ProviderError
+
+    if isinstance(exc, ProviderError):
+        status = "UNCERTAIN" if exc.uncertain else "INCOMPLETE" if exc.code == "AI_OUTPUT_INCOMPLETE" else "FAILED"
+        return terminal_error(
+            exc.code, exc.message, status, usage=tokens(exc.usage), observedModel=exc.model,
+        )
+    return terminal_error("AI_PROVIDER_ERROR", "AI 对话暂时不可用，请稍后重试")
+
+
+def terminal_error(code, message, status="FAILED", **details):
+    return {"type": "terminal", "done": True, "status": status, "errorCode": code, "message": message, **details}
+
+
+def legacy_event(event):
+    if event is None:
+        return [": heartbeat\n\n"]
+    if event["type"] == "delta":
+        return [_sse({"delta": event["delta"]})]
+    if event["type"] == "terminal":
+        done = _sse({"done": True})
+        return [_sse({"delta": event["message"]}), done] if event.get("message") else [done]
+    return []
 
 
 def _sse(obj: dict[str, Any]) -> str:

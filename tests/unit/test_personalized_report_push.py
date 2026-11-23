@@ -181,6 +181,85 @@ def test_personalized_push_compacts_long_symbols_without_hiding_actions_or_limit
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("actor_type,resolver_name", [
+    ("USER", "resolve_personal_route"),
+    ("SYSTEM_WORKER", "resolve_tenant_route"),
+])
+async def test_model_report_checks_its_route_before_reusing_recent_other_provider(
+    monkeypatch, actor_type, resolver_name,
+) -> None:
+    from backend.inference.configuration import ResolvedRoute
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        yield object()
+
+    context = _context()
+    route = ResolvedRoute(
+        "API_KEY", "openai", "fixture-model", {}, "current-route",
+        credential="fixture", private_report_context_allowed=True,
+    )
+    resolver = AsyncMock(return_value=route)
+    monkeypatch.setattr(report_service, resolver_name, resolver, raising=False)
+    monkeypatch.setattr(report_service, "private_context_allowed", AsyncMock(return_value=True), raising=False)
+    monkeypatch.setattr(report_service, "tenant_transaction", transaction)
+    monkeypatch.setattr(report_service.repository, "latest_report", AsyncMock(return_value={
+        "id": "old-cli-report", "created_at": report_service.now_shanghai(), "route_version": "old-route",
+    }))
+    replay = AsyncMock(return_value={"id": "old-cli-report"})
+    monkeypatch.setattr(report_service, "get_report_detail", replay)
+    complete = AsyncMock(return_value=ModelResult(
+        content='{"summary":"摘要","items":[]}', model="fixture-model", usage={}, cost_cny=None,
+        provider="openai", route_version="current-route",
+    ))
+    monkeypatch.setattr(report_service, "chat_completion", complete)
+    monkeypatch.setattr(report_service, "_persist_generation", AsyncMock(return_value={"id": "new-report"}))
+
+    result = await report_service.generate_report(
+        object(), TenantContext("user-1", "tenant-1", tenant_role="OWNER"),
+        Settings(_env_file=None), "INTRADAY", context=context, actor_type=actor_type,
+    )
+
+    assert result["id"] == "new-report"
+    assert complete.await_args.kwargs["route"] == route
+    resolver.assert_awaited_once()
+    replay.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("saved_permission,active_permission", [(False, True), (True, False)])
+async def test_api_report_requires_egress_permission_both_at_acceptance_and_dispatch(
+    monkeypatch, saved_permission, active_permission,
+) -> None:
+    from backend.inference.configuration import ResolvedRoute
+
+    @asynccontextmanager
+    async def transaction(*_args, **_kwargs):
+        yield object()
+
+    route = ResolvedRoute(
+        "API_KEY", "openai", "fixture-model", {}, "accepted-route",
+        credential="fixture", private_report_context_allowed=saved_permission,
+    )
+    monkeypatch.setattr(report_service, "resolve_personal_route", AsyncMock(return_value=route))
+    monkeypatch.setattr(report_service, "private_context_allowed", AsyncMock(return_value=active_permission))
+    monkeypatch.setattr(report_service, "tenant_transaction", transaction)
+    monkeypatch.setattr(report_service.repository, "latest_report", AsyncMock(return_value=None))
+    complete = AsyncMock(return_value=ModelResult(content="{}", model="fixture-model", usage={}, cost_cny=None))
+    persist = AsyncMock(return_value={"id": "local-report"})
+    monkeypatch.setattr(report_service, "chat_completion", complete)
+    monkeypatch.setattr(report_service, "_persist_generation", persist)
+
+    await report_service.generate_report(
+        object(), TenantContext("user-1", "tenant-1", tenant_role="OWNER"),
+        Settings(_env_file=None), "INTRADAY", context=_context(),
+    )
+
+    complete.assert_not_called()
+    assert persist.await_args.kwargs["error_class"] == "AI_EGRESS_RESTRICTED"
+
+
+@pytest.mark.asyncio
 async def test_post_market_holdings_generation_is_fully_deterministic(
     monkeypatch,
 ) -> None:

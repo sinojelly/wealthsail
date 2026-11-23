@@ -25,6 +25,7 @@ router = APIRouter(prefix="/reports", tags=["reports"])
 
 class GenerateRequest(BaseModel):
     session: str = Field(description="PRE_MARKET | INTRADAY | FUND_1430 | POST_MARKET")
+    expectedRouteVersion: str | None = Field(default=None, max_length=128)
 
 
 @router.get("/list")
@@ -103,5 +104,7 @@ async def generate(
             "并按需携带 ?phase=PRE_MARKET_MACRO 或 ?phase=PRE_MARKET_PERSONALIZED"
         )
     as_of = now_shanghai()
-    data = await service.generate_report(pool, ctx, settings, body.session)
+    data = await service.generate_report(
+        pool, ctx, settings, body.session, expected_route_version=body.expectedRouteVersion,
+    )
     return ok(data, request_id=request_id, as_of=as_of)

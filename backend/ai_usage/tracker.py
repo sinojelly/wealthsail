@@ -362,7 +362,7 @@ async def account_snapshot(settings, *, stage="account", timeout_seconds=None):
 
 
 @asynccontextmanager
-async def observe(settings, model, call_type):
+async def observe(settings, model, call_type, *, route=None):
     task = active_task()
     if task is None:
         yield None
@@ -375,6 +375,15 @@ async def observe(settings, model, call_type):
         "callType": call_type,
         "startedAt": now(),
     }
+    collect_quota = route is None or route.mode == "CODEX_CLI"
+    if route is not None:
+        record["route"] = {
+            "mode": route.mode, "providerCode": route.provider_code,
+            "routeVersion": route.route_version, "requestedModel": model,
+        }
+        revision = getattr(route, "profile_revision", None)
+        if revision is not None:
+            record["route"]["profileRevision"] = revision
     if call_type == "research" and _research_run.get() is not None:
         record["researchRunId"] = _research_run.get()
     await task.write("start_call", record)
@@ -382,14 +391,15 @@ async def observe(settings, model, call_type):
     call_token = _current_call.set((task, record))
     before_elapsed = 0.0
     try:
-        snapshot_started = monotonic()
-        try:
-            record["before"] = await account_snapshot(settings, stage="before")
-        except asyncio.CancelledError:
-            record["before"] = _failed_snapshot("CANCELLED", snapshot_started)
-            raise
-        finally:
-            before_elapsed = monotonic() - snapshot_started
+        if collect_quota:
+            snapshot_started = monotonic()
+            try:
+                record["before"] = await account_snapshot(settings, stage="before")
+            except asyncio.CancelledError:
+                record["before"] = _failed_snapshot("CANCELLED", snapshot_started)
+                raise
+            finally:
+                before_elapsed = monotonic() - snapshot_started
         yield record
     except BaseException as exc:
         _capture_research_progress(record, exc)
@@ -407,7 +417,7 @@ async def observe(settings, model, call_type):
                 status="SUCCEEDED"
                 if getattr(exc, "inference_succeeded", False)
                 else "UNCERTAIN"
-                if getattr(exc, "inference_uncertain", False)
+                if getattr(exc, "inference_uncertain", False) or getattr(exc, "uncertain", False)
                 or isinstance(
                     exc, (TimeoutError, asyncio.CancelledError, GeneratorExit)
                 )
@@ -419,21 +429,21 @@ async def observe(settings, model, call_type):
         raise
     finally:
         cancelled = None
-        after_started = monotonic()
-        try:
-            with anyio.CancelScope(shield=True):
-                record["after"] = await account_snapshot(
-                    settings,
-                    stage="after",
-                    timeout_seconds=max(
-                        0, SNAPSHOT_TOTAL_BUDGET_SECONDS - before_elapsed
-                    ),
-                )
-        except asyncio.CancelledError as exc:
-            # asyncio cancellation can interrupt an AnyIO shield. Commit the
-            # inference evidence before passing cancellation to the business task.
-            record["after"] = _failed_snapshot("CANCELLED", after_started)
-            cancelled = exc
+        record["after"] = {}
+        if collect_quota:
+            after_started = monotonic()
+            try:
+                with anyio.CancelScope(shield=True):
+                    record["after"] = await account_snapshot(
+                        settings,
+                        stage="after",
+                        timeout_seconds=max(
+                            0, SNAPSHOT_TOTAL_BUDGET_SECONDS - before_elapsed
+                        ),
+                    )
+            except asyncio.CancelledError as exc:
+                record["after"] = _failed_snapshot("CANCELLED", after_started)
+                cancelled = exc
         if record["status"] == "RUNNING":
             record["status"] = "UNCERTAIN"
         record["finishedAt"] = now()
@@ -450,8 +460,8 @@ async def observe(settings, model, call_type):
             raise cancelled
 
 
-async def trace_inference(settings, *, model, call_type, operation):
-    async with observe(settings, model, call_type) as record:
+async def trace_inference(settings, *, model, call_type, operation, route=None):
+    async with observe(settings, model, call_type, route=route) as record:
         result = await operation()
         if record is not None:
             _capture_research_progress(record, result)
@@ -471,8 +481,8 @@ async def trace_inference(settings, *, model, call_type, operation):
         return result
 
 
-async def trace_stream(settings, *, model, operation_iterator):
-    async with observe(settings, model, "chat") as record:
+async def trace_stream(settings, *, model, operation_iterator, route=None):
+    async with observe(settings, model, "chat", route=route) as record:
         try:
             async for event in operation_iterator:
                 if record is not None and event.get("done"):

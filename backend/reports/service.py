@@ -36,6 +36,9 @@ from backend.integrations.model_gateway import (
     ModelResult,
     chat_completion,
 )
+from backend.inference.configuration import (
+    RouteError, private_context_allowed, resolve_personal_route, resolve_tenant_route,
+)
 from backend.market import service as market_service
 from backend.portfolio.scope import AssetScope
 from backend.portfolio.service import get_positions, get_summary
@@ -208,7 +211,10 @@ async def get_report_detail(
                 "model": model_run["model"],
                 "status": model_run["status"],
                 "tokenUsage": _parse_jsonb(model_run["token_usage"]),
-                "costCny": fmt_money(Decimal(model_run["cost_cny"] or 0), 4),
+                "costCny": (
+                    fmt_money(Decimal(model_run["cost_cny"]), 4)
+                    if model_run["cost_cny"] is not None else None
+                ),
                 "startedAt": model_run["started_at"],
                 "finishedAt": model_run["finished_at"],
                 "errorClass": model_run["error_class"],
@@ -269,6 +275,7 @@ async def generate_report(
     push_content_override: str | None = None,
     rebuild_shared_draft: bool = False,
     pre_market_non_trading_debug: bool = False,
+    expected_route_version: str | None = None,
 ) -> dict:
     ctx.require_roles("OWNER", "ADMIN", "EDITOR")
     if session not in SESSION_META:
@@ -306,18 +313,6 @@ async def generate_report(
             audience_user_id=audience_user_id,
         )
 
-    # Idempotent replay: same (session, trade_date) generated moments ago.
-    if latest is not None and not force:
-        age = (started_at - latest["created_at"]).total_seconds()
-        if age < IDEMPOTENT_WINDOW_SECONDS:
-            async with tenant_transaction(pool, ctx.user_id, ctx.tenant_id) as conn:
-                return await get_report_detail(
-                    conn,
-                    ctx.tenant_id,
-                    str(latest["id"]),
-                    actor_user_id=ctx.user_id,
-                )
-
     # Phase 2: the split pre-market macro half is one cached tenant-neutral
     # brief per trade date. PRE_MARKET and FUND_1430 remain deterministic and
     # the other sessions keep personalized generation for holdings and a
@@ -336,6 +331,33 @@ async def generate_report(
         generation_mode = (
             "NO_HOLDINGS_SHARED" if not context["positions"] else "PERSONALIZED"
         )
+    route = None
+    route_error = None
+    if generation_mode == "PERSONALIZED":
+        resolve = resolve_tenant_route if actor_type == "SYSTEM_WORKER" else resolve_personal_route
+        try:
+            route = await resolve(pool, ctx, settings, expected_route_version)
+            if route.mode == "API_KEY" and not (
+                route.private_report_context_allowed
+                and await private_context_allowed(pool, ctx, route.provider_code)
+            ):
+                route_error = "AI_EGRESS_RESTRICTED"
+        except RouteError as exc:
+            if exc.code == "AI_ROUTE_CHANGED":
+                raise
+            route_error = exc.code
+
+    may_reuse = generation_mode != "PERSONALIZED" or (
+        route_error is None and route is not None and latest is not None
+        and latest.get("route_version") == route.route_version
+        and latest.get("input_context_hash") == canonical_context_hash(context)
+    )
+    if latest is not None and not force and may_reuse:
+        age = (started_at - latest["created_at"]).total_seconds()
+        if age < IDEMPOTENT_WINDOW_SECONDS:
+            async with tenant_transaction(pool, ctx.user_id, ctx.tenant_id) as conn:
+                return await get_report_detail(conn, ctx.tenant_id, str(latest["id"]), actor_user_id=ctx.user_id)
+
     shared_brief_id: str | None = None
     shared_cache_hit = False
     shared_context_hash: str | None = None
@@ -397,14 +419,21 @@ async def generate_report(
         model_result = None
         error_class: str | None = None
         try:
-            system_prompt, user_prompt = _render_prompts(session, context)
-            model_result = await chat_completion(
-                settings=settings, system_prompt=system_prompt, user_prompt=user_prompt
-            )
-            draft = _parse_llm_draft(model_result.content, session)
+            if route_error is not None:
+                error_class = route_error
+                draft = _fallback_draft(session, context)
+            else:
+                system_prompt, user_prompt = _render_prompts(session, context)
+                model_result = await chat_completion(
+                    settings=settings, system_prompt=system_prompt, user_prompt=user_prompt, route=route,
+                )
+                draft = _parse_llm_draft(model_result.content, session)
         except (ModelNotConfiguredError, ModelCallError, ValueError) as exc:
-            logger.warning("report generation degraded for %s: %s", session, exc)
-            error_class = exc.__class__.__name__
+            error_class = (
+                str(exc) if isinstance(exc, ModelCallError) and str(exc).startswith("AI_")
+                else type(exc).__name__
+            )
+            logger.warning("report generation degraded session=%s error_class=%s", session, error_class)
             draft = _fallback_draft(session, context)
         draft = _attach_deterministic_fund_items(session, draft, context)
 
@@ -443,6 +472,7 @@ async def generate_report(
                     delivery_user_id=delivery_user_id,
                     trigger_audit_action=trigger_audit_action,
                     trigger_audit_details=trigger_audit_details,
+                    inference_route=route,
                 )
         except asyncpg.UniqueViolationError as exc:
             last_error = exc
@@ -1303,6 +1333,7 @@ async def _persist_generation(
     delivery_user_id: str | None = None,
     trigger_audit_action: str | None = None,
     trigger_audit_details: dict | None = None,
+    inference_route=None,
 ) -> dict:
     latest = await repository.latest_report(
         conn,
@@ -1337,7 +1368,7 @@ async def _persist_generation(
             provider=(
                 "shared-brief"
                 if generation_mode == "NO_HOLDINGS_SHARED"
-                else "codex"
+                else model_result.provider
             ),
             model=model_result.model,
             prompt_template_version=(
@@ -1360,6 +1391,10 @@ async def _persist_generation(
                     if shared_brief_id is not None
                     else {}
                 ),
+                **(
+                    {"routeVersion": model_result.route_version}
+                    if model_result.route_version is not None else {}
+                ),
             },
             token_usage=model_result.usage,
             cost_cny=model_result.cost_cny,
@@ -1373,7 +1408,7 @@ async def _persist_generation(
         model_run_id = await repository.insert_model_run(
             conn,
             tenant_id=ctx.tenant_id,
-            provider="codex",
+            provider=inference_route.provider_code if inference_route else "local-template",
             model="fallback-template",
             prompt_template_version=(
                 "report.no_holdings.v1"
@@ -1382,7 +1417,7 @@ async def _persist_generation(
             ),
             input_snapshot_hashes={},
             token_usage={},
-            cost_cny=Decimal("0.0000"),
+            cost_cny=None,
             started_at=started_at,
             finished_at=finished_at,
             status="ABSTAINED",

@@ -57,6 +57,9 @@ async def persist(pool, tenant_id, user_id, event, data):
                     if data["callType"] == "research"
                     else None
                 )
+                details = {"researchRunId": run_id} if run_id else {}
+                if route := data.get("route"):
+                    details["route"] = route
                 await conn.execute(
                     """INSERT INTO research.ai_usage_calls(id,task_id,started_at,model,call_type,details)
                     VALUES($1,$2,$3,$4,$5,$6::jsonb)""",
@@ -65,7 +68,7 @@ async def persist(pool, tenant_id, user_id, event, data):
                     data["startedAt"],
                     data["model"],
                     data["callType"],
-                    dump({"researchRunId": run_id} if run_id else {}),
+                    dump(details),
                 )
             elif event == "call_progress":
                 progress = sanitize_execution_progress(data.get("progress"))
@@ -126,9 +129,13 @@ def call_dto(row):
     details = decode(row.get("details")) or {}
     progress = sanitize_execution_progress(details.get("researchProgress"))
     diagnostic = sanitize_diagnostic(details.get("diagnostic"))
+    route = details.get("route") or {}
     return {
         "id": str(row["id"]),
         "model": row["model"],
+        "providerCode": route.get("providerCode", "codex"),
+        "mode": route.get("mode", "CODEX_CLI"),
+        **{key: route[key] for key in ("routeVersion", "profileRevision", "requestedModel") if key in route},
         "callType": row["call_type"],
         "status": row["status"],
         "startedAt": row["started_at"],
@@ -148,19 +155,21 @@ def call_dto(row):
     }
 
 
-async def list_tasks(conn, tenant_id, *, include_global=False, limit=20, offset=0):
+async def list_tasks(conn, tenant_id, *, include_global=False, limit=20, offset=0, user_id=None):
     scope = "(tenant_id=$1 OR ($2 AND tenant_id IS NULL))"
+    args = [UUID(str(tenant_id)), include_global]
+    if user_id is not None:
+        args = [UUID(str(tenant_id)), UUID(str(user_id))]
+        scope = "(tenant_id=$1 AND user_id=$2)"
+    limit_index, offset_index = len(args) + 1, len(args) + 2
     rows = await conn.fetch(
-        f"SELECT * FROM research.ai_usage_tasks WHERE {scope} ORDER BY started_at DESC,id DESC LIMIT $3 OFFSET $4",
-        UUID(str(tenant_id)),
-        include_global,
-        limit,
-        offset,
+        f"SELECT * FROM research.ai_usage_tasks WHERE {scope} "
+        f"ORDER BY started_at DESC,id DESC LIMIT ${limit_index} OFFSET ${offset_index}",
+        *args, limit, offset,
     )
     total = await conn.fetchval(
         f"SELECT count(*) FROM research.ai_usage_tasks WHERE {scope}",
-        UUID(str(tenant_id)),
-        include_global,
+        *args,
     )
     calls = (
         await conn.fetch(

@@ -43,6 +43,7 @@ from backend.investment.research_fund_recommendation_api import router as resear
 from backend.chat.api import router as chat_router
 from backend.identity.api import router as identity_router
 from backend.identity.platform_api import router as platform_identity_router
+from backend.inference.api import router as inference_router
 from backend.integrations.wecom import close_http_client, router as wecom_router
 from backend.market.api import router as market_router
 from backend.operations.api import router as operations_router
@@ -182,6 +183,7 @@ def create_app() -> FastAPI:
     app.include_router(operations_router, prefix=prefix)
     app.include_router(wecom_router, prefix=prefix)
     app.include_router(chat_router, prefix=prefix)
+    app.include_router(inference_router, prefix=prefix)
     app.include_router(market_router, prefix=prefix)
     app.include_router(trading_router, prefix=prefix)
     app.include_router(watchlist_router, prefix=prefix)

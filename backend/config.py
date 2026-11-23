@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -86,11 +86,13 @@ class Settings(BaseSettings):
     smtp_from: str | None = Field(default=None)
 
     # Deprecated provider fields are retained to detect stale credential
-    # injection. Model calls use Codex exclusively; these never select a backend.
+    # injection. These never select a backend.
     model_base_url: str = Field(default="https://api.deepseek.com/v1")
     model_api_key: str | None = Field(default=None)
     model_name: str = Field(default="deepseek-chat")
     model_timeout_seconds: float = Field(default=45.0)
+    # Dedicated base64-encoded 32-byte key for the AI credential store.
+    ai_credential_encryption_key: SecretStr | None = Field(default=None, repr=False)
 
     # Explicitly opt in to the authenticated internal runner, or to an existing
     # local CLI path. An absent configuration cannot trigger a model by chance.

@@ -13,6 +13,7 @@ from backend.chat import api
 from backend.chat.service import ChatService
 from backend.common.tenancy import TenantContext
 from backend.config import Settings
+from backend.inference.configuration import default_cli_route
 from backend.integrations import codex_client
 
 
@@ -46,6 +47,9 @@ async def response_with_open_transport(monkeypatch):
         yield object()
 
     monkeypatch.setattr(api, "tenant_transaction", transaction)
+    monkeypatch.setattr(api, "resolve_personal_route", AsyncMock(
+        side_effect=lambda _pool, _ctx, settings, _version: default_cli_route(settings),
+    ))
     monkeypatch.setattr(ChatService, "read_database_context", AsyncMock(return_value={}))
     monkeypatch.setattr(ChatService, "build_system_context", AsyncMock(return_value="tenant facts"))
     settings = Settings(

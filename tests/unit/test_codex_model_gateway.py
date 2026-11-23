@@ -32,6 +32,31 @@ async def test_gateway_preserves_cached_tokens_without_counting_them_twice(monke
 
 
 @pytest.mark.asyncio
+async def test_report_gateway_uses_locked_api_route_and_unknown_cost(monkeypatch):
+    from backend.inference import providers
+
+    api = AsyncMock(return_value={"content": "{}", "model": "actual-model", "usage": {"prompt_tokens": 8}})
+    cli = AsyncMock(side_effect=AssertionError("CLI must not run for an API route"))
+    monkeypatch.setattr(providers, "complete", api)
+    monkeypatch.setattr(codex_client, "completion", cli)
+    route = SimpleNamespace(
+        mode="API_KEY", provider_code="openai", model_id="requested-model",
+        params={"maxOutputTokens": 128}, credential="fixture", route_version="route-7",
+    )
+
+    result = await model_gateway.chat_completion(
+        settings=SimpleNamespace(), system_prompt="approved context", user_prompt="report", route=route,
+    )
+
+    assert (result.provider, result.model, result.cost_cny) == ("openai", "actual-model", None)
+    api.assert_awaited_once_with(
+        "openai", credential="fixture", model_id="requested-model", params={"maxOutputTokens": 128},
+        system_prompt="approved context", user_prompt="report", json_mode=True,
+    )
+    cli.assert_not_called()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("error,expected", [(codex_client.CodexNotConfiguredError("safe"), model_gateway.ModelNotConfiguredError), (codex_client.CodexCallError("safe"), model_gateway.ModelCallError)])
 async def test_report_gateway_maps_safe_errors_without_provider_retry(monkeypatch, error, expected):
     call = AsyncMock(side_effect=error)

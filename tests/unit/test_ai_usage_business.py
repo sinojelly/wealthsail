@@ -17,6 +17,7 @@ from backend.chat import api as chat_api
 from backend.chat.service import ChatService
 from backend.common.tenancy import TenantContext
 from backend.config import Settings
+from backend.inference.configuration import default_cli_route
 from backend.integrations import codex_client
 from backend.integrations.codex_research import ResearchResult, with_telemetry
 from backend.jobs import daily_research
@@ -62,6 +63,10 @@ async def transaction(*args, **kwargs):
 
 def finished(events, event):
     return [data for name, data, _tenant, _user in events if name == event]
+
+
+async def cli_route(_pool, _ctx, settings, _expected_version=None):
+    return default_cli_route(settings)
 
 
 @pytest.mark.asyncio
@@ -118,6 +123,7 @@ async def test_remote_dispatched_inference_transport_loss_remains_uncertain(
 
 def report_boundary(monkeypatch):
     monkeypatch.setattr(report_service, "tenant_transaction", transaction)
+    monkeypatch.setattr(report_service, "resolve_personal_route", cli_route)
     monkeypatch.setattr(
         report_service.repository, "latest_report", AsyncMock(return_value=None)
     )
@@ -338,13 +344,7 @@ async def test_daily_public_task_keeps_inference_on_business_validation_failure_
 async def test_chat_entry_tracks_stream_result_when_service_handles_the_error(
     monkeypatch, observed, failure
 ):
-    monkeypatch.setattr(chat_api, "tenant_transaction", transaction)
-    monkeypatch.setattr(
-        ChatService, "read_database_context", AsyncMock(return_value={})
-    )
-    monkeypatch.setattr(
-        ChatService, "build_system_context", AsyncMock(return_value="facts")
-    )
+    chat_boundary(monkeypatch)
 
     async def stream(*args, **kwargs):
         yield {"delta": "answer"}
@@ -378,17 +378,22 @@ async def test_chat_entry_tracks_stream_result_when_service_handles_the_error(
     assert tasks[0]["businessStatus"] == ("FAILED" if failure else "SUCCEEDED")
 
 
-@pytest.mark.asyncio
-async def test_closing_chat_mid_reply_finishes_call_and_task_as_cancelled(
-    monkeypatch, observed
-):
+def chat_boundary(monkeypatch):
     monkeypatch.setattr(chat_api, "tenant_transaction", transaction)
+    monkeypatch.setattr(chat_api, "resolve_personal_route", cli_route)
     monkeypatch.setattr(
         ChatService, "read_database_context", AsyncMock(return_value={})
     )
     monkeypatch.setattr(
         ChatService, "build_system_context", AsyncMock(return_value="facts")
     )
+
+
+@pytest.mark.asyncio
+async def test_closing_chat_mid_reply_finishes_call_and_task_as_cancelled(
+    monkeypatch, observed
+):
+    chat_boundary(monkeypatch)
     closed = asyncio.Event()
 
     async def stream(*args, **kwargs):
@@ -420,13 +425,7 @@ async def test_closing_chat_mid_reply_finishes_call_and_task_as_cancelled(
 async def test_client_closing_after_done_does_not_turn_a_completed_chat_into_cancelled(
     monkeypatch, observed
 ):
-    monkeypatch.setattr(chat_api, "tenant_transaction", transaction)
-    monkeypatch.setattr(
-        ChatService, "read_database_context", AsyncMock(return_value={})
-    )
-    monkeypatch.setattr(
-        ChatService, "build_system_context", AsyncMock(return_value="facts")
-    )
+    chat_boundary(monkeypatch)
 
     async def stream(*args, **kwargs):
         yield {"delta": "answer"}
@@ -457,13 +456,7 @@ async def test_chat_asgi_send_failure_closes_usage_context_across_streaming_task
 ):
     from starlette.requests import ClientDisconnect
 
-    monkeypatch.setattr(chat_api, "tenant_transaction", transaction)
-    monkeypatch.setattr(
-        ChatService, "read_database_context", AsyncMock(return_value={})
-    )
-    monkeypatch.setattr(
-        ChatService, "build_system_context", AsyncMock(return_value="facts")
-    )
+    chat_boundary(monkeypatch)
 
     async def stream(*args, **kwargs):
         yield {"delta": "partial"}

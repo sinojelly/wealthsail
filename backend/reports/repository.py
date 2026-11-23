@@ -574,7 +574,13 @@ async def latest_report(
         params.append(actor_user_id)
     return await conn.fetchrow(
         f"""
-        SELECT id, version, status, created_at, report_variant, audience_user_id
+        SELECT id, version, status, created_at, report_variant, audience_user_id,
+               (SELECT m.input_snapshot_hashes->>'routeVersion'
+                  FROM research.model_runs m
+                 WHERE m.id = reporting.reports.model_run_id) AS route_version,
+               (SELECT m.input_snapshot_hashes->>'context'
+                  FROM research.model_runs m
+                 WHERE m.id = reporting.reports.model_run_id) AS input_context_hash
         FROM reporting.reports
         WHERE tenant_id = $1 AND trade_date = $2 AND report_session = $3
           AND report_variant = $4
