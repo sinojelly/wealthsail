@@ -184,6 +184,25 @@ it("shows a rejected research schema with its HTTP and CLI exit codes", async ()
   expect(screen.queryByText(/PRIVATE_SCHEMA_ERROR/)).not.toBeInTheDocument();
 });
 
+it("shows the observed model and actual API provider on a historical call", async () => {
+  const data = structuredClone(aiUsageFixture);
+  Object.assign(data.tasks[0].calls[0], {
+    model: "model-alias",
+    providerCode: "openai",
+    mode: "API_KEY",
+    requestedModel: "model-alias",
+    observedModel: "model-snapshot",
+  });
+  vi.stubGlobal("fetch", vi.fn(async () => response(data)));
+  renderWithSession(<OperationsPage />);
+  await userEvent.click(screen.getByRole("tab", { name: "AI 用量" }));
+  await userEvent.click(await screen.findByRole("button", { name: /展开.*2 次推理/ }));
+
+  const historicalCall = screen.getByRole("row", { name: /model-snapshot/ });
+  expect(within(historicalCall).getByText("OpenAI · API Key")).toBeVisible();
+  expect(within(historicalCall).getByText("请求模型 model-alias")).toBeVisible();
+});
+
 it.each([
   ["RPC_RESPONSE_TIMEOUT", "RPC 返回超时错误"],
   ["WORKSPACE_ROUTING_TIMEOUT", "工作区路由发现超时"],

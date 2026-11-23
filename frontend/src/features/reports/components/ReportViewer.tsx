@@ -10,6 +10,7 @@ import {
   Sparkles,
 } from "lucide-react";
 import QualityBadge from "../../../components/data-state/QualityBadge";
+import { aiProviderLabel } from "../../../lib/ai-inference";
 import { reportDisplayMeta, type EvidenceRecord } from "../report-data";
 import type { ReportDetail, ReportEvidence, ReportItem } from "../../../api/types";
 import {
@@ -172,7 +173,7 @@ export default function ReportViewer({
             </div>
             <div className="model-run-meta">
               <span>
-                <Sparkles size={12} /> {report.modelRun.provider} ·{" "}
+                <Sparkles size={12} /> {aiProviderLabel(report.modelRun.provider)} ·{" "}
                 {report.modelRun.model}
               </span>
               <span>
@@ -182,10 +183,10 @@ export default function ReportViewer({
                   : ""}
               </span>
               <span>
-                tokens：{report.modelRun.tokenUsage?.prompt_tokens ?? 0} +{" "}
-                {report.modelRun.tokenUsage?.completion_tokens ?? 0}
+                Token：输入 {report.modelRun.tokenUsage?.prompt_tokens ?? "未知"} · 输出{" "}
+                {report.modelRun.tokenUsage?.completion_tokens ?? "未知"}
               </span>
-              <span>成本：¥{report.modelRun.costCny}</span>
+              <span>成本：{report.modelRun.costCny === null ? "未知" : `¥${report.modelRun.costCny}`}</span>
             </div>
           </section>
         ) : null}

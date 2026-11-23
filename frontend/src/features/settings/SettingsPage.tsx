@@ -2,6 +2,7 @@ import { useState } from "react";
 import {
   AlertTriangle,
   Bell,
+  Bot,
   Building2,
   ChevronRight,
   Fingerprint,
@@ -22,8 +23,10 @@ import TenantRoleCard from "./components/TenantRoleCard";
 import WeComBindingCard from "./components/WeComBindingCard";
 import PerformanceBaselineCard from "./components/PerformanceBaselineCard";
 import ReportSubscriptionCard from "./components/ReportSubscriptionCard";
+import AiInferenceCard from "./components/AiInferenceCard";
+import TenantAiEgressPolicy from "./components/TenantAiEgressPolicy";
 
-type CategoryKey = "profile" | "security" | "subscribe" | "tenant" | "notify";
+type CategoryKey = "profile" | "security" | "ai" | "subscribe" | "tenant" | "notify";
 
 const CATEGORIES: {
   key: CategoryKey;
@@ -33,6 +36,7 @@ const CATEGORIES: {
 }[] = [
   { key: "profile", label: "个人资料", hint: "昵称与头像", icon: UserCog },
   { key: "security", label: "安全设置", hint: "认证与会话", icon: ShieldCheck },
+  { key: "ai", label: "AI 推理", hint: "推理方式与模型", icon: Bot },
   { key: "subscribe", label: "通知订阅", hint: "研报推送开关", icon: Bell },
   { key: "tenant", label: "租户与成员", hint: "角色与邀请", icon: Building2 },
   { key: "notify", label: "消息通知", hint: "企业微信绑定", icon: MessageSquare },
@@ -42,6 +46,8 @@ export default function SettingsPage() {
   const me = useMe();
   const data = me.data;
   const [category, setCategory] = useState<CategoryKey>("profile");
+  const [manageTenantAi, setManageTenantAi] = useState(false);
+  const canManageTenantAi = data?.activeRole === "OWNER" || data?.activeRole === "ADMIN";
   const boundCount = data?.bindings.length ?? 0;
 
   return (
@@ -228,6 +234,23 @@ export default function SettingsPage() {
                   </p>
                 </div>
               </div>
+            </>
+          ) : null}
+
+          {category === "ai" ? (
+            <>
+              {canManageTenantAi ? <div className="row-actions">
+                <button type="button" className="btn-ghost" aria-pressed={!manageTenantAi}
+                  onClick={() => setManageTenantAi(false)}>个人配置</button>
+                <button type="button" className="btn-ghost" aria-pressed={manageTenantAi}
+                  onClick={() => setManageTenantAi(true)}>租户报告配置</button>
+              </div> : null}
+              {canManageTenantAi && manageTenantAi ? (
+                <>
+                  <AiInferenceCard scope="tenant" />
+                  <TenantAiEgressPolicy key={data.activeTenantId} />
+                </>
+              ) : <AiInferenceCard />}
             </>
           ) : null}
 

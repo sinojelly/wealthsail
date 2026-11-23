@@ -98,6 +98,27 @@ it("renders a holdings Markdown table in the report summary", () => {
   expect(screen.getByText("+0.84%")).toHaveClass("report-value-up");
 });
 
+it("distinguishes reported zero usage from missing usage and cost in an API report", () => {
+  render(
+    <ReportViewer
+      report={{
+        ...reportDetailFixture,
+        modelRun: {
+          ...reportDetailFixture.modelRun!,
+          provider: "openai",
+          model: "observed-report-model",
+          tokenUsage: { prompt_tokens: 0 },
+          costCny: null,
+        },
+      }}
+      onEvidence={vi.fn()}
+    />,
+  );
+  expect(screen.getByText("OpenAI · observed-report-model")).toBeVisible();
+  expect(screen.getByText("Token：输入 0 · 输出 未知")).toBeVisible();
+  expect(screen.getByText("成本：未知")).toBeVisible();
+});
+
 it("resizes the audit timeline within its supported width range", () => {
   const { container } = renderWithSession(
     <ReportsPage />,

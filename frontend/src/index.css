@@ -4900,6 +4900,19 @@ button:disabled {
   background: rgb(255 255 255 / 35%);
 }
 
+.chat-route {
+  padding: 8px 18px;
+  color: var(--slate-200);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.chat-answer-route {
+  margin: 0 0 4px;
+  color: var(--slate-600);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
 .chat-messages {
   flex: 1;
   overflow-y: auto;

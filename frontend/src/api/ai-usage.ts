@@ -46,6 +46,10 @@ export interface AiUsageCall extends AiTokens {
   researchProgress?: ResearchProgress;
   id: string;
   model: string;
+  providerCode?: string;
+  mode?: "CODEX_CLI" | "API_KEY";
+  requestedModel?: string | null;
+  observedModel?: string | null;
   callType: string;
   startedAt: string;
   finishedAt: string | null;

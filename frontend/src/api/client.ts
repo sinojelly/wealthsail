@@ -70,8 +70,9 @@ export function configureAuthLifecycle(options: {
 export async function request<T>(
   path: string,
   init: RequestInit = {},
+  options: { authLifecycle?: boolean } = {},
 ): Promise<ApiEnvelope<T>> {
-  return requestOnce<T>(path, init, false);
+  return requestOnce<T>(path, init, false, options.authLifecycle !== false);
 }
 
 // Opt in for saved-data reads; research submissions keep their own lifecycle.
@@ -118,6 +119,7 @@ async function requestOnce<T>(
   path: string,
   init: RequestInit,
   hasRetriedAuth: boolean,
+  authLifecycle: boolean,
 ): Promise<ApiEnvelope<T>> {
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
@@ -194,6 +196,7 @@ async function requestOnce<T>(
     response,
   );
   if (
+    authLifecycle &&
     response.status === 401 &&
     !hasRetriedAuth &&
     refreshAccessToken &&
@@ -203,10 +206,10 @@ async function requestOnce<T>(
       refreshInFlight = null;
     });
     const refreshed = await refreshInFlight;
-    if (refreshed) return requestOnce<T>(path, init, true);
+    if (refreshed) return requestOnce<T>(path, init, true, authLifecycle);
   }
   if (!response.ok) {
-    if (response.status === 401 && authFailureHandler) {
+    if (authLifecycle && response.status === 401 && authFailureHandler) {
       await authFailureHandler();
     }
     throw new HttpError(

@@ -10,6 +10,7 @@ import {
   type AiUsageTask,
 } from "../../../api/ai-usage";
 import { HttpError } from "../../../api/client";
+import { aiProviderLabel } from "../../../lib/ai-inference";
 import { formatShanghaiTime } from "../format-time";
 import { ResearchProgressDetails } from "../../fund-screener/components/ResearchProgressDetails";
 import CodexDiagnosticDetails from "./CodexDiagnosticDetails";
@@ -388,7 +389,16 @@ function Task({ task }: { task: AiUsageTask }) {
                     {task.calls.map((call) => (
                       <tr key={call.id}>
                         <td>
-                          <strong>{call.model}</strong>
+                          <strong>{call.observedModel ?? call.model}</strong>
+                          {call.providerCode ? (
+                            <small>
+                              {aiProviderLabel(call.providerCode)}
+                              {call.mode === "API_KEY" ? " · API Key" : ""}
+                            </small>
+                          ) : null}
+                          {call.requestedModel && call.requestedModel !== (call.observedModel ?? call.model) ? (
+                            <small>请求模型 {call.requestedModel}</small>
+                          ) : null}
                           <small title={call.callType}>
                             {callTypeLabels[call.callType] ?? "未知调用类型"}
                           </small>

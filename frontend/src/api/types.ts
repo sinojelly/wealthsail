@@ -473,7 +473,7 @@ export interface ModelRunInfo {
   model: string;
   status: string;
   tokenUsage: { prompt_tokens?: number; completion_tokens?: number };
-  costCny: DecimalString;
+  costCny: DecimalString | null;
   startedAt: string;
   finishedAt: string;
   errorClass: string | null;

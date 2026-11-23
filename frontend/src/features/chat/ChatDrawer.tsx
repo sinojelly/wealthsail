@@ -1,14 +1,19 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { Bot, Send, X, Loader2, MessageSquare } from "lucide-react";
 import {
-  Bot,
-  Send,
-  X,
-  Loader2,
-  MessageSquare,
-} from "lucide-react";
-import { getAccessToken } from "../../api/client";
+  aiRouteLabel,
+  useAiConfiguration,
+  type EffectiveAiRoute,
+} from "../../api/ai-configuration";
+import {
+  getSession,
+  getSessionSubject,
+  useAuthSession,
+} from "../../app/auth-session";
+import { createIdempotencyKey } from "../../lib/idempotency";
+import { ChatRequestError, streamChat } from "./chat-stream";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -17,79 +22,51 @@ interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
-  timestamp: Date;
+  route?: EffectiveAiRoute;
+  error?: string;
+  stopNotice?: string;
+  totalTokens?: number | null;
+  observedModel?: string | null;
 }
 
-// ---------------------------------------------------------------------------
-// SSE stream helper
-// ---------------------------------------------------------------------------
-const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "/api";
-
-async function* streamChat(
-  message: string,
-  abortSignal: AbortSignal,
-): AsyncGenerator<string> {
-  const token = getAccessToken();
-  const headers: Record<string, string> = {
-    "Content-Type": "application/json",
-    Accept: "text/event-stream",
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const resp = await fetch(`${API_BASE}/v1/chat/stream`, {
-    method: "POST",
-    headers,
-    body: JSON.stringify({ message }),
-    signal: abortSignal,
-    credentials: "include",
-  });
-
-  if (!resp.ok) {
-    throw new Error(`对话请求失败（HTTP ${resp.status}），请稍后重试`);
-  }
-
-  const reader = resp.body?.getReader();
-  if (!reader) throw new Error("响应体不可读");
-
-  const decoder = new TextDecoder();
-  let buffer = "";
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-
-    // Parse SSE lines
-    const lines = buffer.split("\n");
-    buffer = lines.pop() ?? ""; // keep incomplete last line in buffer
-
-    for (const raw of lines) {
-      const trimmed = raw.trim();
-      if (!trimmed.startsWith("data: ")) continue;
-      try {
-        const parsed = JSON.parse(trimmed.slice(6));
-        if (parsed.done) return;
-        if (parsed.delta) yield parsed.delta;
-      } catch {
-        // skip malformed SSE lines
-      }
-    }
-  }
-}
+const ERROR_MESSAGES: Record<string, string> = {
+  AI_ROUTE_CHANGED: "推理配置已变更，请核对当前方式后重新发送。",
+  AI_NOT_CONFIGURED: "推理配置不可用，请在个人中心检查 AI 推理设置。",
+  AI_PROVIDER_AUTH_FAILED: "服务商认证失败，请检查 AI 推理配置。",
+  AI_RATE_LIMITED: "服务商暂时限流，请稍后再试。",
+  AI_QUOTA_EXHAUSTED: "服务商额度不足，请检查推理账户。",
+  AI_OUTPUT_INCOMPLETE: "模型输出未完整结束。",
+  AI_REQUEST_IN_PROGRESS: "此问题仍在生成。",
+  AI_REQUEST_ALREADY_FINISHED: "此问题已经结束，本次没有重新生成。",
+};
 
 // ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
-export default function ChatDrawer() {
+function SessionChatDrawer({ subject }: { subject: string }) {
   const [open, setOpen] = useState(false);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState("");
   const [streaming, setStreaming] = useState(false);
-  const [abortController, setAbortController] =
-    useState<AbortController | null>(null);
+  const {
+    data: configuration,
+    refetch: refreshRoute,
+    isError: routeError,
+  } = useAiConfiguration(open);
+  const route = configuration?.effectiveRoute;
+  const inFlight = useRef<AbortController | null>(null);
+  const queuedMarketAsk = useRef(0);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const toggleRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(
+    () => () => {
+      queuedMarketAsk.current += 1;
+      inFlight.current?.abort();
+    },
+    [],
+  );
 
   // Auto-scroll to bottom
   useEffect(() => {
@@ -98,101 +75,148 @@ export default function ChatDrawer() {
 
   // Focus input when drawer opens
   useEffect(() => {
-    if (open) {
-      setTimeout(() => inputRef.current?.focus(), 100);
-    }
+    if (!open) return;
+    const timer = setTimeout(() => inputRef.current?.focus(), 100);
+    return () => clearTimeout(timer);
   }, [open]);
+
+  const closeDrawer = useCallback(() => {
+    queuedMarketAsk.current += 1;
+    inFlight.current?.abort();
+    setOpen(false);
+    toggleRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     if (!open) return;
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") {
-        abortController?.abort();
-        setOpen(false);
-        toggleRef.current?.focus();
-      }
+      if (event.key === "Escape") closeDrawer();
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [abortController, open]);
+  }, [closeDrawer, open]);
 
   const sendText = useCallback(
-    async (text: string) => {
+    async (text: string, expectedRouteVersion: string) => {
       const trimmed = text.trim();
-      if (!trimmed || streaming) return;
-
+      if (
+        !trimmed ||
+        inFlight.current ||
+        getSessionSubject(getSession()) !== subject
+      )
+        return;
+      const commandId = createIdempotencyKey();
+      const controller = new AbortController();
+      inFlight.current = controller;
       const userMsg: ChatMessage = {
-        id: `u-${Date.now()}`,
+        id: `u-${commandId}`,
         role: "user",
         content: trimmed,
-        timestamp: new Date(),
       };
-      const assistantId = `a-${Date.now()}`;
+      const assistantId = `a-${commandId}`;
       const assistantMsg: ChatMessage = {
         id: assistantId,
         role: "assistant",
         content: "",
-        timestamp: new Date(),
       };
 
+      setInput("");
       setMessages((prev) => [...prev, userMsg, assistantMsg]);
       setStreaming(true);
 
-      const controller = new AbortController();
-      setAbortController(controller);
-
-      let fullContent = "";
-
+      function patchReply(
+        patch: (message: ChatMessage) => Partial<ChatMessage>,
+      ) {
+        if (getSessionSubject(getSession()) !== subject) return;
+        setMessages((previous) =>
+          previous.map((item) =>
+            item.id === assistantId ? { ...item, ...patch(item) } : item,
+          ),
+        );
+      }
       try {
-        for await (const delta of streamChat(trimmed, controller.signal)) {
-          fullContent += delta;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId ? { ...m, content: fullContent } : m,
-            ),
-          );
+        for await (const event of streamChat(
+          trimmed,
+          expectedRouteVersion,
+          commandId,
+          controller.signal,
+        )) {
+          if (controller.signal.aborted) break;
+          if (event.type === "started")
+            patchReply(() => ({ route: event.route }));
+          if (event.type === "delta")
+            patchReply((item) => ({ content: item.content + event.delta }));
+          if (event.type === "terminal")
+            patchReply(() => ({
+              observedModel: event.observedModel,
+              totalTokens: event.usage?.totalTokens,
+              stopNotice:
+                event.status === "CANCELLED" ? "生成已停止。" : undefined,
+              error:
+                event.status === "SUCCEEDED" || event.status === "CANCELLED"
+                  ? undefined
+                  : (ERROR_MESSAGES[event.errorCode ?? ""] ??
+                    event.message ??
+                    "推理未成功完成。"),
+            }));
         }
       } catch (err: unknown) {
-        const errorMsg =
-          err instanceof Error && err.name !== "AbortError"
-            ? err.message
-            : null;
-        if (errorMsg) {
-          fullContent += errorMsg;
-          setMessages((prev) =>
-            prev.map((m) =>
-              m.id === assistantId ? { ...m, content: fullContent } : m,
-            ),
-          );
+        if (!controller.signal.aborted) {
+          const code = err instanceof ChatRequestError ? err.code : undefined;
+          patchReply(() => ({
+            error:
+              ERROR_MESSAGES[code ?? ""] ??
+              (err instanceof ChatRequestError
+                ? err.message
+                : "与推理服务的连接中断，结果未确认。"),
+          }));
+          if (
+            code === "AI_ROUTE_CHANGED" &&
+            getSessionSubject(getSession()) === subject
+          ) {
+            setInput(trimmed);
+            await refreshRoute();
+          }
         }
       } finally {
-        setStreaming(false);
-        setAbortController(null);
+        if (inFlight.current === controller) inFlight.current = null;
+        if (getSessionSubject(getSession()) === subject) {
+          if (controller.signal.aborted)
+            patchReply(() => ({ stopNotice: "生成已停止。" }));
+          setStreaming(false);
+        }
       }
     },
-    [streaming],
+    [refreshRoute, subject],
   );
 
   const sendMessage = useCallback(() => {
-    setInput("");
-    void sendText(input);
-  }, [input, sendText]);
+    if (route) void sendText(input, route.routeVersion);
+  }, [input, route, sendText]);
 
   // 外部触发：市场热点点击行等 → 打开抽屉并直接提问
   useEffect(() => {
     function onAsk(event: Event) {
       const detail = (event as CustomEvent<{ message?: string }>).detail;
-      if (!detail?.message) return;
+      if (!detail?.message || subject === "anonymous") return;
       setOpen(true);
-      void sendText(detail.message);
+      if (route) {
+        void sendText(detail.message, route.routeVersion);
+      } else {
+        const question = detail.message;
+        const sequence = ++queuedMarketAsk.current;
+        setInput(question);
+        void refreshRoute().then(({ data }) => {
+          const version = data?.effectiveRoute.routeVersion;
+          if (sequence === queuedMarketAsk.current && version) {
+            void sendText(question, version);
+          }
+        });
+      }
     }
     window.addEventListener("wealthsail:chat-ask", onAsk);
     return () => window.removeEventListener("wealthsail:chat-ask", onAsk);
-  }, [sendText]);
-
-  const stopStreaming = useCallback(() => {
-    abortController?.abort();
-  }, [abortController]);
+  }, [refreshRoute, route, sendText, subject]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -207,7 +231,7 @@ export default function ChatDrawer() {
       <button
         ref={toggleRef}
         className="chat-fab"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => (open ? closeDrawer() : setOpen(true))}
         aria-label={open ? "关闭对话" : "打开 AI 对话"}
         title={open ? "关闭对话" : "AI 投研助手"}
       >
@@ -228,15 +252,34 @@ export default function ChatDrawer() {
             <span>WealthSail 投研助手</span>
             <button
               className="chat-close"
-              onClick={() => setOpen(false)}
+              onClick={closeDrawer}
               aria-label="关闭"
             >
               <X size={18} />
             </button>
           </div>
+          <div className="chat-route">
+            {route ? (
+              `当前推理：${aiRouteLabel(route)}`
+            ) : routeError ? (
+              <button
+                type="button"
+                className="btn-ghost"
+                onClick={() => void refreshRoute()}
+              >
+                推理配置加载失败 · 重试
+              </button>
+            ) : (
+              "正在读取推理配置…"
+            )}
+          </div>
 
           {/* Messages area */}
-          <div className="chat-messages" aria-live="polite" aria-busy={streaming}>
+          <div
+            className="chat-messages"
+            aria-live="polite"
+            aria-busy={streaming}
+          >
             {messages.length === 0 && (
               <div className="chat-welcome">
                 <Bot size={32} />
@@ -252,17 +295,43 @@ export default function ChatDrawer() {
               >
                 {msg.role === "user" ? (
                   <p>{msg.content}</p>
-                ) : msg.content ? (
-                  <div className="chat-markdown">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {msg.content}
-                    </ReactMarkdown>
-                  </div>
                 ) : (
-                  <div className="chat-typing">
-                    <Loader2 size={16} className="spin" />
-                    <span>思考中...</span>
-                  </div>
+                  <>
+                    {msg.route ? (
+                      <div className="chat-answer-route">
+                        {aiRouteLabel(msg.route, msg.observedModel)}
+                      </div>
+                    ) : null}
+                    {msg.content ? (
+                      <div className="chat-markdown">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {msg.content}
+                        </ReactMarkdown>
+                      </div>
+                    ) : streaming &&
+                      msg.id === messages.at(-1)?.id &&
+                      !msg.error ? (
+                      <div className="chat-typing">
+                        <Loader2 size={16} className="spin" />
+                        <span>思考中...</span>
+                      </div>
+                    ) : null}
+                    {msg.error ? (
+                      <p className="field-error" role="alert">
+                        {msg.error}
+                      </p>
+                    ) : null}
+                    {msg.stopNotice ? (
+                      <p className="chat-answer-route" role="status">
+                        {msg.stopNotice}
+                      </p>
+                    ) : null}
+                    {msg.totalTokens != null ? (
+                      <div className="chat-answer-route">
+                        {msg.totalTokens} Token
+                      </div>
+                    ) : null}
+                  </>
                 )}
               </div>
             ))}
@@ -277,7 +346,10 @@ export default function ChatDrawer() {
               aria-label="向投研助手提问"
               placeholder="输入你的问题…"
               value={input}
-              onChange={(e) => setInput(e.target.value)}
+              onChange={(e) => {
+                queuedMarketAsk.current += 1;
+                setInput(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
               disabled={streaming}
               maxLength={4000}
@@ -285,7 +357,7 @@ export default function ChatDrawer() {
             {streaming ? (
               <button
                 className="chat-send chat-send--stop"
-                onClick={stopStreaming}
+                onClick={() => inFlight.current?.abort()}
                 aria-label="停止生成"
                 title="停止生成"
               >
@@ -295,7 +367,7 @@ export default function ChatDrawer() {
               <button
                 className="chat-send"
                 onClick={sendMessage}
-                disabled={!input.trim() || streaming}
+                disabled={!input.trim() || !route}
                 aria-label="发送"
               >
                 <Send size={18} />
@@ -306,4 +378,9 @@ export default function ChatDrawer() {
       )}
     </>
   );
+}
+
+export default function ChatDrawer() {
+  const subject = getSessionSubject(useAuthSession());
+  return <SessionChatDrawer key={subject} subject={subject} />;
 }
