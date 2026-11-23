@@ -2,10 +2,18 @@
 # The /app/data target replaces the base file's ./volume bind by target identity.
 services:
   studyos:
+    environment:
+      STUDYOS_AI_MASTER_KEY_FILE: /run/secrets/studyos-ai-master.key
     volumes:
       - type: bind
         source: ${NAS_VOLUME_STUDY_OS:?Set NAS_VOLUME_STUDY_OS to the existing NAS data root}
         target: /app/data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /data_n002/data/udata/real/15221151691/docker/studyos-lan-secrets/ai-master.key
+        target: /run/secrets/studyos-ai-master.key
+        read_only: true
         bind:
           create_host_path: false
 
