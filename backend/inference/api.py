@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import OrderedDict
 from time import monotonic
 from typing import Literal
+from uuid import UUID
 
 import asyncpg
 from fastapi import APIRouter, Depends, Query
@@ -21,6 +22,7 @@ from backend.dependencies import (
 )
 from backend.errors import RateLimitedError, ok
 from backend.inference import configuration as config
+from backend.inference import dispatch
 from backend.integrations import codex_client
 
 router = APIRouter(prefix="/ai", tags=["ai"])
@@ -191,6 +193,28 @@ async def get_personal_usage(
             "limitations": ["USAGE_LEDGER_NOT_MIGRATED"],
         }
     return _response(data, request_id)
+
+
+@router.get("/me/dispatches")
+async def get_chat_dispatch_by_request(
+    purpose: Literal["CHAT"],
+    clientRequestId: str = Query(pattern=dispatch.CLIENT_REQUEST_ID_PATTERN),  # noqa: N803
+    pool: Pool = Depends(get_pool),
+    ctx: TenantContext = Depends(get_tenant_context),
+    request_id: str = Depends(get_request_id),
+) -> dict:
+    data = await dispatch.read_status(pool, ctx, client_request_id=clientRequestId)
+    return _response(data, request_id)
+
+
+@router.get("/me/dispatches/{dispatch_id}")
+async def get_chat_dispatch(
+    dispatch_id: UUID,
+    pool: Pool = Depends(get_pool),
+    ctx: TenantContext = Depends(get_tenant_context),
+    request_id: str = Depends(get_request_id),
+) -> dict:
+    return _response(await dispatch.read_status(pool, ctx, dispatch_id=dispatch_id), request_id)
 
 
 @router.get("/tenant/egress-policy")

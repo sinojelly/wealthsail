@@ -35,8 +35,8 @@ def test_production_migrations_have_one_file_per_version() -> None:
 
     versions = [migration.version for migration in migrations]
     assert len(versions) == len(set(versions))
-    assert versions[-1] == 113
-    assert [m.path.name for m in migrations[-10:]] == [
+    assert versions[-1] == 114
+    assert [m.path.name for m in migrations[-11:]] == [
         "104_opportunity_fund_cache.sql",
         "105_research_queue_control.sql",
         "106_research_local_exit_evidence.sql",
@@ -47,6 +47,7 @@ def test_production_migrations_have_one_file_per_version() -> None:
         "111_fund_intraday_references.sql",
         "112_fund_reference_mapping_jobs.sql",
         "113_ai_inference_configuration.sql",
+        "114_ai_chat_dispatches.sql",
     ]
     assert any(
         m.path.name == "088_research_fund_subscription_status.sql" for m in migrations
