@@ -1,6 +1,7 @@
 """The chat route replays request status through the real PostgreSQL boundary."""
 
 from contextlib import asynccontextmanager
+import json
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -13,9 +14,11 @@ from backend.chat.service import ChatService
 from backend.config import Settings
 from backend.dependencies import get_pool, get_settings_dep, get_tenant_context
 from backend.inference.configuration import ResolvedRoute, RouteError
+from backend.inference import providers
+from backend.integrations import codex_client
 from backend.main import create_app
 
-from test_inference_configuration_database import _isolated_dsn, _member
+from test_inference_configuration_database import _isolated_dsn, _member, _settings
 
 
 @pytest.mark.asyncio
@@ -73,3 +76,76 @@ async def test_completed_chat_is_not_repeated_after_route_switch(monkeypatch):
             )
             assert "fixture private prompt" not in evidence
             assert "answer" not in evidence
+
+
+@pytest.mark.asyncio
+async def test_configured_chat_switches_adapters_and_records_api_usage(monkeypatch):
+    async with asyncpg.create_pool(_isolated_dsn(), min_size=1, max_size=4) as pool:
+        actor = await _member(pool)
+        settings = _settings().model_copy(update={"jwt_secret": "f" * 40, "codex_model": "fixture-codex"})
+        observed = []
+        monkeypatch.setattr(codex_client, "is_configured", lambda _: True)
+        monkeypatch.setattr(ChatService, "read_database_context", AsyncMock(return_value={"holdings": "PRIVATE"}))
+
+        async def system_context(_, facts, __):
+            return json.dumps(facts)
+
+        async def cli(_, **kwargs):
+            assert "PRIVATE" in kwargs["system_prompt"]
+            observed.append(("codex", kwargs["model"]))
+            yield {"delta": "CLI text"}
+            yield {"done": True}
+
+        async def provider(code, **kwargs):
+            assert "PRIVATE" not in kwargs["system_prompt"]
+            assert kwargs["credential"] == "fixture-credential"
+            assert kwargs["params"] == {"maxOutputTokens": 120}
+            observed.append((code, kwargs["model_id"]))
+            if kwargs["user_prompt"] == "fail":
+                raise providers.ProviderError("AI_RATE_LIMITED")
+            yield {"delta": "API text"}
+            yield {"done": True, "model": "gpt-4.1-mini", "usage": {"prompt_tokens": 8, "completion_tokens": 5}}
+
+        monkeypatch.setattr(ChatService, "build_system_context", system_context)
+        monkeypatch.setattr(codex_client, "stream_chat", cli)
+        monkeypatch.setattr(providers, "stream", provider)
+        app = create_app()
+        app.dependency_overrides[get_pool] = lambda: pool
+        app.dependency_overrides[get_tenant_context] = lambda: actor
+        app.dependency_overrides[get_settings_dep] = lambda: settings
+        config_url = "/api/v1/ai/me/configuration"
+        chat_url = "/api/v1/chat/stream"
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            async def submit(configuration, client_id, message="question"):
+                return await client.post(chat_url, json={
+                    "message": message, "protocolVersion": 2, "clientRequestId": client_id,
+                    "expectedRouteVersion": configuration["effectiveRoute"]["routeVersion"],
+                })
+
+            first = (await client.get(config_url)).json()["data"]
+            assert "CLI text" in (await submit(first, "cli-first")).text
+            api_reply = await client.put(config_url, json={
+                "mode": "API_KEY", "expectedBindingRevision": first["bindingRevision"],
+                "providerCode": "openai", "modelId": "gpt-4.1-mini", "credentialAction": "REPLACE",
+                "apiKey": "fixture-credential", "params": {"maxOutputTokens": 120},
+            })
+            assert api_reply.status_code == 200
+            api_config = api_reply.json()["data"]
+            assert (await submit(first, "stale-route")).json()["error"]["code"] == "AI_ROUTE_CHANGED"
+            assert "API text" in (await submit(api_config, "api-first")).text
+            assert "AI_RATE_LIMITED" in (await submit(api_config, "api-failed", "fail")).text
+            cli_config = (await client.put(config_url, json={
+                "mode": "CODEX_CLI", "expectedBindingRevision": api_config["bindingRevision"],
+            })).json()["data"]
+            assert "CLI text" in (await submit(cli_config, "cli-final")).text
+            usage = (await client.get("/api/v1/ai/me/usage")).json()["data"]
+
+        assert observed == [
+            ("codex", "fixture-codex"), ("openai", "gpt-4.1-mini"),
+            ("openai", "gpt-4.1-mini"), ("codex", "fixture-codex"),
+        ]
+        api_calls = [call for task in usage["tasks"] for call in task["calls"]]
+        assert {(call["providerCode"], call["status"], call["totalTokens"]) for call in api_calls} == {
+            ("openai", "SUCCEEDED", 13), ("openai", "FAILED", None),
+        }
