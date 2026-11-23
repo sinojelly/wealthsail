@@ -4,6 +4,7 @@ Historical 042--093 wrappers are immutable deployed files. Their exact outer
 BEGIN/COMMIT pair is grandfathered; no later migration may control transactions.
 """
 
+from hashlib import sha256
 from pathlib import Path
 import re
 
@@ -117,6 +118,16 @@ def test_every_migration_keeps_transaction_ownership_with_the_runner():
     assert not violations, (
         "SQL must not end the runner/ledger transaction: " + "; ".join(violations)
     )
+
+
+def test_published_ai_migrations_keep_their_original_ledger_checksums():
+    migrations = {migration.version: migration for migration in load_migrations(ROOT / "migrations")}
+    for version in (113, 114):
+        migration = migrations[version]
+        source = migration.path.read_text(encoding="utf-8")
+        assert _transaction_statements(source) == ["BEGIN", "COMMIT"]
+        assert _transaction_statements(migration.sql) == []
+        assert migration.checksum == sha256(source.encode("utf-8")).hexdigest()
 
 
 @pytest.mark.parametrize(

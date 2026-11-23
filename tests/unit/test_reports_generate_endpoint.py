@@ -66,3 +66,14 @@ def test_generate_keeps_working_for_un_split_sessions() -> None:
         ANY,
         "FUND_1430",
     )
+
+
+def test_generate_passes_the_requested_inference_version_to_the_service() -> None:
+    generate = AsyncMock(return_value={"id": "report-intraday"})
+    with patch("backend.reports.api.service.generate_report", new=generate):
+        response = _client().post(
+            "/api/v1/reports/generate",
+            json={"session": "INTRADAY", "expectedRouteVersion": "route-version"},
+        )
+    assert response.status_code == 200
+    generate.assert_awaited_once_with(ANY, ANY, ANY, "INTRADAY", expected_route_version="route-version")

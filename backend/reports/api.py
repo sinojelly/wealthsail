@@ -104,7 +104,9 @@ async def generate(
             "并按需携带 ?phase=PRE_MARKET_MACRO 或 ?phase=PRE_MARKET_PERSONALIZED"
         )
     as_of = now_shanghai()
-    data = await service.generate_report(
-        pool, ctx, settings, body.session, expected_route_version=body.expectedRouteVersion,
+    route_options = (
+        {"expected_route_version": body.expectedRouteVersion}
+        if body.expectedRouteVersion is not None else {}
     )
+    data = await service.generate_report(pool, ctx, settings, body.session, **route_options)
     return ok(data, request_id=request_id, as_of=as_of)

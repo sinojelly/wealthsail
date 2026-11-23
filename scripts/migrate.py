@@ -46,6 +46,12 @@ import asyncpg
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATION_PATTERN = re.compile(r"^(\d{3})_[a-zA-Z0-9_.-]+\.sql$")
 LOCK_KEY = 853_271_904
+# These published files may already be in a migration ledger. Execute their
+# bodies inside the runner transaction while keeping the source checksums.
+PUBLISHED_AI_WRAPPERS = {
+    113: "cc9cdcb209f37830e8f7352b9684e0c46b368567524f3852506d414ffad3ff5b",
+    114: "ec9cacf0fa048e395b42ca10e6d0b58352de389af7d8e6c60648e4ebad590a6c",
+}
 
 
 @dataclass(frozen=True)
@@ -101,6 +107,8 @@ def load_migrations(directory: Path) -> list[Migration]:
         seen.add(version)
         sql = path.read_text(encoding="utf-8")
         checksum = hashlib.sha256(sql.encode("utf-8")).hexdigest()
+        if PUBLISHED_AI_WRAPPERS.get(version) == checksum:
+            sql = sql.removeprefix("BEGIN;").rstrip().removesuffix("COMMIT;").strip()
         result.append(Migration(version, path, checksum, sql))
     if not result:
         raise RuntimeError("no migrations found")
