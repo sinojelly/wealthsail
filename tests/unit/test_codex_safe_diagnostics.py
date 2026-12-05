@@ -60,6 +60,77 @@ async def test_cli_exit_failure_has_safe_reason_without_raw_stderr(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
+    "event,stderr_reason,expected",
+    [
+        (
+            {"type": "item.completed", "item": {
+                "type": "error", "message": "connection refused token=private",
+            }},
+            None,
+            "stdout_warning=NETWORK_UNAVAILABLE",
+        ),
+        (
+            {"type": "error", "message": "HTTP 503 token=private"},
+            "TLS_ERROR",
+            "stdout_error=PROVIDER_UNAVAILABLE stdout_http_status=503",
+        ),
+        (
+            {"type": "turn.failed", "error": {"message": "HTTP 503 token=private"}},
+            None,
+            "stdout_error=PROVIDER_UNAVAILABLE stdout_http_status=503",
+        ),
+        (
+            {"type": "item.started", "item": {"type": "web_search", "id": "private"}},
+            None,
+            "phase=WAITING_TOOL active_tools=1",
+        ),
+        (None, None, "stdout_error=- stdout_http_status=-"),
+    ],
+)
+async def test_timeout_logs_observed_signals_without_guessing_the_cause(
+    monkeypatch, caplog, event, stderr_reason, expected,
+):
+    from uuid import uuid4
+    from backend.integrations.research_lifecycle import ResearchLifecycle
+
+    identity = {"runId": str(uuid4()), "callId": str(uuid4()), "ownerToken": str(uuid4())}
+    lifecycle = ResearchLifecycle(identity)
+
+    async def execute(_args, **kwargs):
+        assert "codex_api::endpoint::responses_websocket=info" in kwargs["env"]["RUST_LOG"]
+        assert "codex_core::responses_retry=warn" in kwargs["env"]["RUST_LOG"]
+        if event is not None:
+            kwargs["stdout_observer"]((json.dumps(event) + "\n").encode())
+        error = TimeoutError("private")
+        error.timeout_origin = "CLI_MODEL_TIMEOUT"
+        error.codex_diagnostic = diagnostic(
+            stage="CLI_STDERR" if stderr_reason else "CLI_EXECUTION",
+            reasonCode=stderr_reason or "CLI_MODEL_TIMEOUT",
+        )
+        raise error
+
+    monkeypatch.setattr(codex_research, "_run", execute)
+    with pytest.raises(TimeoutError) as caught:
+        await codex_research.run_codex_research("fixture", "private", {}, lifecycle=lifecycle)
+
+    assert daily_research._canonical_reason_code(caught.value) == "CLI_MODEL_TIMEOUT"
+    lines = [line for line in caplog.messages if line.startswith("codex_research_timeout")]
+    assert len(lines) == 1
+    message = lines[0]
+    assert f"run_id={identity['runId']} call_id={identity['callId']}" in message
+    assert expected in message
+    assert f"stderr_signal={stderr_reason or '-'}" in message
+    assert "private" not in caplog.text and identity["ownerToken"] not in caplog.text
+    if event is None:
+        assert "last_event_at=-" in message
+    if event and event["type"] == "item.completed":
+        assert caught.value.codex_diagnostic["reasonCode"] == "CLI_MODEL_TIMEOUT"
+    if event and event["type"] == "turn.failed":
+        assert caught.value.codex_diagnostic["httpStatus"] == 503
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
     "events,reason,status",
     [
         (
@@ -389,6 +460,36 @@ async def test_real_subprocess_stderr_is_classified_and_returned_without_content
     assert "codex_research_stream" in caplog.text
     assert "stdout_bytes=0 stderr_bytes=22" in caplog.text
     assert "last_stderr_ms=" in caplog.text
+    assert "private" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_research_stream_logs_only_allowlisted_transport_evidence(tmp_path, caplog):
+    import os
+    import sys
+
+    caplog.set_level("INFO", logger="wealthsail.codex_execution")
+    stderr_lines = (
+        "2026-12-02T00:00:00Z  INFO codex_api::endpoint::responses_websocket: "
+        "connecting to websocket: wss://private.test/\n"
+        "2026-12-02T00:00:01Z  INFO codex_api::endpoint::responses_websocket: "
+        "successfully connected to websocket: wss://private.test/\n"
+        "2026-12-02T00:00:02Z  WARN codex_core::responses_retry: "
+        "stream disconnected - retrying sampling request (1/5 in 1s)... token=private\n"
+        "2026-12-02T00:00:03Z  INFO other_component: "
+        "successfully connected to websocket: wss://private.test/\n"
+    )
+    code, _, stderr = await codex_research._run(
+        [sys.executable, "-c", "import sys; sys.stderr.write(" + repr(stderr_lines) + ")"],
+        cwd=str(tmp_path),
+        env=os.environ.copy(),
+        timeout=10,
+        stdout_observer=lambda chunk: None,
+    )
+    assert code == 0 and stderr == b""
+    assert "ws_attempts=1 ws_connected=1 ws_connect_failed=0 response_retries=1" in caplog.text
+    assert "last_transport_event=RESPONSE_RETRY" in caplog.text
+    assert "last_transport_ms=" in caplog.text
     assert "private" not in caplog.text
 
 

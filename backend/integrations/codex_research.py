@@ -29,6 +29,12 @@ from backend.common.runtime_diagnostics import (
 _LATE_SPAWNS = set()
 _OWNED_CLEANUPS = set()
 _MAX_PENDING_OPERATIONS = 16
+# Enable only lifecycle markers from the pinned CLI. Trace-level network logs
+# can contain request payloads. The stderr reader retains only closed metadata.
+_RESEARCH_CLI_LOG_FILTER = (
+    "error,opentelemetry_sdk=off,opentelemetry_otlp=off,"
+    "codex_api::endpoint::responses_websocket=info,codex_core::responses_retry=warn"
+)
 logger = logging.getLogger("wealthsail.codex_execution")
 
 
@@ -407,12 +413,14 @@ async def _run(args, *, cwd, env, input_data=None, timeout=15, stdout_observer=N
     if lifecycle is not None:
         lifecycle.started()
 
-    stderr_diagnostic = StderrDiagnostic()
+    stderr_diagnostic = StderrDiagnostic(track_transport=stdout_observer is not None)
     stream_started = asyncio.get_running_loop().time()
     stream_bytes = {"stdout": 0, "stderr": 0}
     stream_last_ms = {"stdout": None, "stderr": None}
+    last_transport_ms = None
 
     async def read(stream, keep):
+        nonlocal last_transport_ms
         chunks, size = [], 0
         while chunk := await stream.read(65536):
             name = "stdout" if keep else "stderr"
@@ -421,7 +429,10 @@ async def _run(args, *, cwd, env, input_data=None, timeout=15, stdout_observer=N
             if keep and stdout_observer is not None:
                 stdout_observer(chunk)
             if not keep:
+                previous_events = sum(stderr_diagnostic.transport_counts.values())
                 stderr_diagnostic.feed(chunk)
+                if sum(stderr_diagnostic.transport_counts.values()) > previous_events:
+                    last_transport_ms = stream_last_ms["stderr"]
             size += len(chunk)
             if size > 2 * 1024 * 1024:
                 raise attach_diagnostic(CodexOutputError("output limit"),
@@ -481,12 +492,18 @@ async def _run(args, *, cwd, env, input_data=None, timeout=15, stdout_observer=N
         if interrupted:
             raise asyncio.CancelledError
         if stdout_observer is not None:
+            counts = stderr_diagnostic.transport_counts
             logger.info(
-                "codex_research_stream call_id=%s exit_code=%s stdout_bytes=%s stderr_bytes=%s "
-                "last_stdout_ms=%s last_stderr_ms=%s",
+                "codex_research_stream run_id=%s call_id=%s exit_code=%s stdout_bytes=%s stderr_bytes=%s "
+                "last_stdout_ms=%s last_stderr_ms=%s ws_attempts=%s ws_connected=%s "
+                "ws_connect_failed=%s response_retries=%s last_transport_event=%s last_transport_ms=%s",
+                lifecycle.identity["runId"] if lifecycle is not None else "-",
                 lifecycle.identity["callId"] if lifecycle is not None else "-",
                 process.returncode, stream_bytes["stdout"], stream_bytes["stderr"],
                 stream_last_ms["stdout"], stream_last_ms["stderr"],
+                counts.get("WS_CONNECTING", 0), counts.get("WS_CONNECTED", 0),
+                counts.get("WS_CONNECT_FAILED", 0), counts.get("RESPONSE_RETRY", 0),
+                stderr_diagnostic.last_transport_event or "-", last_transport_ms,
             )
 
 
@@ -578,6 +595,8 @@ async def run_codex_research(
         args.append("-")
         observer = ExecutionObserver()
         observed_usage, usage_pending = {}, b""
+        env = public_environment(os.environ if environment is None else environment, directory)
+        env["RUST_LOG"] = _RESEARCH_CLI_LOG_FILTER
 
         def observe(chunk):
             nonlocal observed_usage, usage_pending
@@ -598,17 +617,35 @@ async def run_codex_research(
             code, stdout, stderr = await _run(
                 args,
                 cwd=directory,
-                env=public_environment(
-                    os.environ if environment is None else environment, directory
-                ),
+                env=env,
                 input_data=prompt.encode("utf-8"),
                 timeout=timeout,
                 stdout_observer=observe,
                 **({"lifecycle": lifecycle} if lifecycle is not None else {}),
             )
         except (Exception, asyncio.CancelledError) as exc:
-            attach_diagnostic(exc, sanitize_diagnostic(getattr(exc, "codex_diagnostic", None))
-                              or observer.codex_diagnostic
+            diagnostic = sanitize_diagnostic(getattr(exc, "codex_diagnostic", None))
+            progress = observer.progress()
+            if getattr(exc, "timeout_origin", None) == "CLI_MODEL_TIMEOUT":
+                stdout_error = observer.codex_diagnostic or {}
+                stdout_warning = observer.warning_diagnostic or {}
+                stderr_signal = diagnostic if diagnostic and diagnostic["stage"] == "CLI_STDERR" else {}
+                logger.warning(
+                    "codex_research_timeout run_id=%s call_id=%s timeout_seconds=%s elapsed_ms=%s "
+                    "last_event_at=%s phase=%s active_tools=%s model_completed=%s "
+                    "stdout_error=%s stdout_http_status=%s stdout_warning=%s warning_http_status=%s "
+                    "stderr_signal=%s stderr_http_status=%s",
+                    lifecycle.identity["runId"] if lifecycle is not None else "-",
+                    lifecycle.identity["callId"] if lifecycle is not None else "-",
+                    timeout, progress["elapsedMs"], progress["lastEventAt"] or "-",
+                    progress["phase"], progress["activeToolActions"], progress["modelCompleted"],
+                    stdout_error.get("reasonCode", "-"), stdout_error.get("httpStatus", "-"),
+                    stdout_warning.get("reasonCode", "-"), stdout_warning.get("httpStatus", "-"),
+                    stderr_signal.get("reasonCode", "-"), stderr_signal.get("httpStatus", "-"),
+                )
+                if not stderr_signal and stdout_error.get("reasonCode") != "CLI_FAILED_UNCLASSIFIED":
+                    diagnostic = observer.codex_diagnostic or diagnostic
+            attach_diagnostic(exc, diagnostic or observer.codex_diagnostic
                               or make_diagnostic("CLI", "CLI_EXECUTION", "CLI_FAILED_UNCLASSIFIED"))
             if lifecycle is not None:
                 exc.research_execution_state = lifecycle.snapshot()
@@ -616,7 +653,7 @@ async def run_codex_research(
                 exc, usage=observed_usage, model=model,
                 inference_succeeded=observer.turn_completed,
                 execution_receipt=observer.finish(),
-                execution_statistics=observer.statistics(), execution_progress=observer.progress(),
+                execution_statistics=observer.statistics(), execution_progress=progress,
             )
         usage, completed = exec_usage(stdout)
         receipt = observer.finish()

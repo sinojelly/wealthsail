@@ -13,6 +13,8 @@ import re
 from time import monotonic
 import unicodedata
 
+from backend.common.runtime_diagnostics import classify_failure, preferred_diagnostic
+
 VERSION = "research-execution-v2"
 LEGACY_VERSION = "research-execution-v1"
 MAX_RECEIPTS = 256
@@ -356,6 +358,7 @@ class ExecutionObserver:
         self.page_targets = {}
         self.progress_unknown = False
         self.codex_diagnostic = None
+        self.warning_diagnostic = None
         self.logged_events = 0
 
     def _log_event(self, value):
@@ -565,8 +568,6 @@ class ExecutionObserver:
         elif kind in {"turn.failed", "error"}:
             self.recognized = self.partial = True
             self.proof_barrier = self.proof_barrier or "TURN_FAILED"
-            from backend.common.runtime_diagnostics import classify_failure, preferred_diagnostic
-
             self.codex_diagnostic = preferred_diagnostic(
                 classify_failure(value, origin="CLI", stage="CLI_STDOUT"),
                 self.codex_diagnostic,
@@ -577,6 +578,11 @@ class ExecutionObserver:
             if not isinstance(item, dict):
                 self._damage()
                 return
+            if kind == "item.completed" and item.get("type") == "error":
+                self.warning_diagnostic = preferred_diagnostic(
+                    classify_failure(item, origin="CLI", stage="CLI_STDOUT"),
+                    self.warning_diagnostic,
+                )
             if item.get("type") != "web_search":
                 if not isinstance(item.get("type"), str):
                     self._damage()

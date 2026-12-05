@@ -162,11 +162,28 @@ _PATTERNS = (
         r"\bcertificate verify failed\b|\binvalid peer certificate\b|\bunknown issuer\b|\btls handshake (?:failed|failure)\b",
     ),
     (
+        "TRANSPORT_TIMEOUT",
+        r"\bidle timeout (?:waiting for (?:websocket|sse)|sending websocket request)\b",
+    ),
+    (
         "NETWORK_UNAVAILABLE",
         r"\bconnection reset by peer\b|\bconnection refused\b|\bname or service not known\b|\bfailed to lookup address\b|\bdns (?:error|resolution failed)\b|\bstream disconnected before completion\b|\bsocket hang up\b",
     ),
 )
 _PATTERNS = tuple((code, re.compile(pattern, re.I)) for code, pattern in _PATTERNS)
+
+_TRANSPORT_TRACE = re.compile(
+    rb"^(?:\S+Z\s+)?(?:INFO|WARN|ERROR)\s+"
+    rb"(?:.*?:\s*)?(codex_api::endpoint::responses_websocket|codex_core::responses_retry):\s+"
+    rb"(connecting to websocket:|successfully connected to websocket:|"
+    rb"failed to connect to websocket:|stream disconnected - retrying sampling request \()"
+)
+_TRANSPORT_EVENTS = {
+    (b"codex_api::endpoint::responses_websocket", b"connecting to websocket:"): "WS_CONNECTING",
+    (b"codex_api::endpoint::responses_websocket", b"successfully connected to websocket:"): "WS_CONNECTED",
+    (b"codex_api::endpoint::responses_websocket", b"failed to connect to websocket:"): "WS_CONNECT_FAILED",
+    (b"codex_core::responses_retry", b"stream disconnected - retrying sampling request ("): "RESPONSE_RETRY",
+}
 
 
 def classify_failure(
@@ -237,9 +254,12 @@ def classify_failure(
 class StderrDiagnostic:
     """Bounded streaming classifier; only a closed result survives each line."""
 
-    def __init__(self):
+    def __init__(self, *, track_transport=False):
         self.pending = b""
         self.diagnostic = None
+        self.track_transport = track_transport
+        self.last_transport_event = None
+        self.transport_counts = {}
 
     def feed(self, chunk):
         if not isinstance(chunk, bytes):
@@ -248,7 +268,14 @@ class StderrDiagnostic:
             self.pending = (self.pending + part)[-8192:]
             self._classify()
             if part.endswith((b"\n", b"\r")):
+                self._observe_transport()
                 self.pending = b""
+
+    def _observe_transport(self):
+        if self.track_transport and (match := _TRANSPORT_TRACE.match(self.pending)):
+            if event := _TRANSPORT_EVENTS.get(match.groups()):
+                self.last_transport_event = event
+                self.transport_counts[event] = self.transport_counts.get(event, 0) + 1
 
     def _classify(self):
         safe = classify_failure(self.pending, origin="CLI", stage="CLI_STDERR")
